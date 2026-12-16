@@ -252,41 +252,56 @@ module Citron
       reuse = data.fetch('cache_prompt',true)
       raise ArgumentError, 'cache_prompt must be boolean' unless [true,false].include?(reuse)
       timings = Timings.new
+      # Shared with stream_response so a client disconnect is recorded distinctly
+      # from a server error.
+      disconnect_flag = {disconnected: false}
       generate = proc do |&emit|
+        usage = stats = nil
+        finish = 'error'
         @slot.synchronize do
-          started_at = Time.now.to_f
-          started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          metrics.begin_generation(ids.size)
-          timings.on_token = ->(n) { metrics.token(n) }
-          reason, usage = run_completion(timings, ids, limit, seed, sampling, stops, conversation, chat && effort != 'off', reuse, cache_key, &emit)
-          stats = timings.to_h
-          warn format("citron %s: prefill %d tokens (%.2f tok/s), %d cached; decode %d tokens (%.2f tok/s)",
-                      base[:id], stats[:prompt_n], stats[:prompt_per_second], stats[:cache_n],
-                      stats[:predicted_n], stats[:predicted_per_second])
-          metrics.end_generation
-          metrics.record(id: base[:id], time: started_at,
-                         duration_s: (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round(3),
-                         finish: reason,
-                         prompt_tokens: usage[:prompt_tokens],
-                         cached_tokens: usage.dig(:prompt_tokens_details, :cached_tokens),
-                         output_tokens: stats[:predicted_n],
-                         prompt_ms: stats[:prompt_ms],
-                         decode_ms: stats[:predicted_ms],
-                         decode_tok_s: stats[:predicted_per_second].round(1),
-                         drafts_offered: stats.fetch(:drafts_offered, 0),
-                         drafts_accepted: stats.fetch(:drafts_accepted, 0))
-          [reason, usage, stats]
+          begin
+            started_at = Time.now.to_f
+            started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            metrics.begin_generation(ids.size)
+            timings.on_token = ->(n) { metrics.token(n) }
+            reason, usage = run_completion(timings, ids, limit, seed, sampling, stops, conversation, chat && effort != 'off', reuse, cache_key, &emit)
+            stats = timings.to_h
+            warn format("citron %s: prefill %d tokens (%.2f tok/s), %d cached; decode %d tokens (%.2f tok/s)",
+                        base[:id], stats[:prompt_n], stats[:prompt_per_second], stats[:cache_n],
+                        stats[:predicted_n], stats[:predicted_per_second])
+            finish = reason
+            [reason, usage, stats]
+          rescue Errno::EPIPE, Errno::ECONNRESET, IOError
+            # The client dropped the stream mid-generation.
+            disconnect_flag[:disconnected] = true
+            raise
+          ensure
+            # Covers a failure before start_prompt; never masks the original error.
+            stats ||= (timings.to_h rescue nil)
+            metrics.end_generation
+            metrics.record(id: base[:id], time: started_at,
+                           duration_s: (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round(3),
+                           finish: disconnect_flag[:disconnected] ? 'disconnect' : finish,
+                           prompt_tokens: usage ? usage[:prompt_tokens] : ids.size,
+                           cached_tokens: usage ? (usage.dig(:prompt_tokens_details, :cached_tokens) || 0) : (stats ? stats[:cache_n] : 0),
+                           output_tokens: stats ? stats[:predicted_n] : 0,
+                           prompt_ms: stats ? stats[:prompt_ms] : 0.0,
+                           decode_ms: stats ? stats[:predicted_ms] : 0.0,
+                           decode_tok_s: stats ? stats[:predicted_per_second].round(1) : 0.0,
+                           drafts_offered: stats ? stats.fetch(:drafts_offered, 0) : 0,
+                           drafts_accepted: stats ? stats.fetch(:drafts_accepted, 0) : 0)
+          end
         end
       end
       if stream
         stream_response(res, base, chat, stream_options['include_usage'], live_timings && timings, generate,
-                        progress && timings)
+                        progress && timings, disconnect_flag)
       else
         complete_response(res, base, chat, generate)
       end
     end
 
-    def stream_response(res, base, chat, include_usage, live_timings, generate, progress = nil)
+    def stream_response(res, base, chat, include_usage, live_timings, generate, progress = nil, disconnect_flag = nil)
       res['Content-Type'] = 'text/event-stream'
       res['Cache-Control'] = 'no-cache'
       res.chunked = true
@@ -311,7 +326,9 @@ module Citron
         send_event.call(base.merge(choices: [], usage: usage, timings: stats)) if include_usage
         socket.write("data: [DONE]\n\n")
       rescue Errno::EPIPE, Errno::ECONNRESET, IOError
-        # Closing the browser stream unwinds the active GPU request.
+        # Closing the browser stream unwinds the active GPU request; the generate
+        # proc already flagged the disconnect for metrics.
+        disconnect_flag&.merge!(disconnected: true)
       rescue StandardError => e
         warn "citron: #{e.full_message}"
         send_event.call(error: {type: 'server_error', message: 'Inference failed'})
