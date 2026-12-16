@@ -86,7 +86,19 @@ la page Monitor aurait besoin d'un state. Écarté car insuffisant.
 - `@metrics_history` : `Deque` (max 500) de records `{id, time, duration_s, finish, prompt_tokens,
   cached_tokens, output_tokens, prompt_ms, decode_ms, decode_tok_s, drafts_offered, drafts_accepted}`.
 - `@metrics_live` : `{state: 'idle'|'reading'|'generating', busy, elapsed_s, prompt_tokens, generated,
-  tok_s}` — mis à jour avant/après la génération dans `completion` (le lock `@slot` est déjà pris).
+  tok_s}` — mis à jour **pendant** la génération, pas seulement aux frontières (voir ci-dessous).
+  Les lectures de `/metrics` se font **sans prendre `@slot`** : sinon l'endpoint serait bloqué
+  pendant toute la génération. Un petit mutex propre aux metrics (`@metrics_lock`) protège les
+  écritures ; les lectures copient l'état courant.
+
+### Mise à jour live (décision builder, question 1)
+
+`Timings` gagne un second callback `on_token` (distinct de `on_progress`, déjà occupé par le SSE
+`prompt_progress` dans `stream_response`), appelé dans `record_token`. Le serveur le câble dans
+`completion` pour incrémenter `generated`, recalculer `tok_s` et `elapsed_s` à chaque token.
+L'état passe de `reading` (occupé, aucun token émis — prefill) à `generating` au premier token,
+revient à `idle` après la génération. Cela rend les deux états de Strata observables sans
+hook supplémentaire sur le prefill.
 
 ### Routes (dans `handle`, montées dans `http`)
 
@@ -111,6 +123,16 @@ HTML + CSS inline + JS vanilla (~150 lignes), comme `monitor.html`/`monitor.js` 
 - Poll `GET /metrics?all_requests=true` toutes les 2 s ; thème sombre/clair persisté.
 - Le HTML est généré par une méthode Ruby `monitor_page` (pas de fichier statique, pour rester dans
   le système de fichiers existant et éviter un chemin cassé si l'UI n'est pas buildée).
+
+### Enregistrement des requêtes (décision builder, questions 2 et 3)
+
+L'enregistrement d'une requête dans l'historique et les totaux a lieu **à la fin de la
+génération** (dans `completion`, après `run_completion`), pas à la livraison de la réponse : le
+travail GPU a eu lieu même si le client se déconnecte. `finish` est la raison de fin connue ;
+en cas d'exception pendant la génération (`StandardError` → 500), l'enregistrement se fait quand
+même avec `error` (raison `error`) ; une requête stream coupée (`Errno::EPIPE`) est aussi
+enregistrée. Les requêtes **rejetées avant la génération** (400, aucune génération lancée) ne sont
+pas enregistrées — aucun travail GPU, aucun record. C'est le comportement de Strata (#3040).
 
 ### DFlash2
 
