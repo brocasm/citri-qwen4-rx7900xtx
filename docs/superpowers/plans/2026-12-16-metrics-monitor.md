@@ -27,7 +27,7 @@
 
 - Requête rejetée avant toute génération (400/404/415) : aucune entrée dans l'historique ni incrément des totaux (test dans Task 3).
 - Exception `StandardError` pendant la génération (réponse 500) : requête enregistrée avec `finish: 'error'`, état live revenu à `idle` (test dans Task 3).
-- Client stream déconnecté (`Errno::EPIPE`) pendant la génération : requête enregistrée, le handler ne plante pas, live `idle` (test dans Task 3).
+- Client stream déconnecté (`Errno::EPIPE`) pendant la génération : requête enregistrée avec `finish: 'disconnect'` (raison distincte des erreurs serveur), le handler ne plante pas, live `idle` (test dans Task 3).
 - `GET /metrics` pendant que `@slot` est verrouillé : réponse 200 immédiate, sans prendre `@slot` (test dans Task 4).
 - État live pendant la génération : `reading` avant le premier token, `generating` avec `generated` incrémenté par `Timings#on_token` à chaque token, puis `idle` (test dans Task 2).
 
@@ -173,7 +173,7 @@ Expected: FAIL/ERROR with `cannot load such file -- .../lib/citron/metrics`.
 
 - [ ] **Step 3: Implement `Citron::Metrics` in `lib/citron/metrics.rb`**
 
-Un mutex `@lock` protège toutes les lectures/écritures. L'historique est un `Array` borné : après chaque ajout, `shift` tant que `size > 500` ; `snapshot` renvoie une copie inversée (plus récent en premier), tronquée à 12 sauf `all_requests: true`.
+Un mutex `@lock` protège toutes les lectures/écritures. L'historique est un `Array` borné : après chaque ajout, `shift` tant que `size > 500` ; `snapshot` renvoie une copie inversée (plus récent en premier), tronquée à 12 sauf `all_requests: true`. **`snapshot` retourne des copies défensives de `totals` et `live`** (`.dup`), pour que les consommateurs (ex. `metrics_json` qui merge `created` dans `totals`) ne mutent pas l'état interne.
 
 `begin_generation` met `live` à `{state: 'reading', busy: true, elapsed_s: 0.0, prompt_tokens: prompt_tokens, generated: 0, tok_s: 0.0}` et mémorise l'instant courant (`Process.clock_gettime(Process::CLOCK_MONOTONIC)`). `token(predicted_n)` passe `state` à `'generating'`, met `generated: predicted_n`, `elapsed_s` à la durée écoulée arrondie à 3 décimales et `tok_s` à `predicted_n / elapsed_s` arrondi à 2 décimales (0.0 si durée nulle). `end_generation` remet `live` à `{state: 'idle', busy: false, elapsed_s: 0.0, prompt_tokens: 0, generated: 0, tok_s: 0.0}`.
 
@@ -268,9 +268,11 @@ Ajouter dans `test/server_test.rb` avant le `end` final de `ServerTest` :
       emit.call(0)
       seen << @server.send(:metrics).snapshot[:live]
     end
-    Citron::Vocab.stub(:tokens, [11]) do
-      Citron::Vocab.stub(:piece, ->(_, _) { 'x' }) do
-        @cache.stub(:generate, generate) { @server.handle(req, res) }
+    capture_io do
+      Citron::Vocab.stub(:tokens, [11]) do
+        Citron::Vocab.stub(:piece, ->(_, _) { 'x' }) do
+          @cache.stub(:generate, generate) { @server.handle(req, res) }
+        end
       end
     end
     assert_equal 200, res.status
@@ -319,6 +321,7 @@ git commit -m "Record completed requests in server metrics"
 
 **Interfaces:**
 - Consumes: Task 2 (`metrics`, `Timings#on_token`, `Metrics#record`).
+- Note: Task 2 pose un premier `ensure` basique ; Task 3 le remplace par la version complète `begin`/`ensure` avec `finish` correctement affecté. L'overlap est accepté (chaque tâche a son cycle TDD propre).
 - Produces: le proc `generate` de `completion` enregistre toujours dans un `ensure` : `finish` vaut la raison de succès, ou `'error'` si une exception traverse la génération ; l'état live revient toujours à `idle` ; les rejets avant génération n'enregistrent rien.
 
 - [ ] **Step 1: Write the failing tests**
@@ -365,17 +368,19 @@ Ajouter dans `test/server_test.rb` avant le `end` final de `ServerTest` :
       timings.finish_prompt
       emit.call(0)
     end
-    Citron::Vocab.stub(:tokens, [11]) do
-      Citron::Vocab.stub(:piece, ->(_, _) { 'x' }) do
-        @cache.stub(:generate, generate) do
-          @server.handle(req, res)
-          res.body.call(socket)
+    capture_io do
+      Citron::Vocab.stub(:tokens, [11]) do
+        Citron::Vocab.stub(:piece, ->(_, _) { 'x' }) do
+          @cache.stub(:generate, generate) do
+            @server.handle(req, res)
+            res.body.call(socket)
+          end
         end
       end
     end
     snapshot = @server.send(:metrics).snapshot
     assert_equal 1, snapshot[:totals][:requests]
-    assert_equal 'error', snapshot[:requests].first[:finish]
+    assert_equal 'disconnect', snapshot[:requests].first[:finish]
     assert_equal 'idle', snapshot[:live][:state]
   end
 ```
@@ -392,6 +397,8 @@ Remplacer le proc `generate` de `completion` par une version `begin`/`ensure` : 
 - `stats ||= (timings.to_h rescue nil)` (couvre l'échec avant `start_prompt`).
 - appeler `metrics.end_generation`.
 - appeler `metrics.record` avec : `id: base[:id]`, `time: started_at`, `duration_s` écoulé arrondi à 3, `finish: finish`, `prompt_tokens: usage ? usage[:prompt_tokens] : ids.size`, `cached_tokens: usage ? usage.dig(:prompt_tokens_details, :cached_tokens) : (stats ? stats[:cache_n] : 0)`, `output_tokens: stats ? stats[:predicted_n] : 0`, `prompt_ms: stats ? stats[:prompt_ms] : 0.0`, `decode_ms: stats ? stats[:predicted_ms] : 0.0`, `decode_tok_s: stats ? stats[:predicted_per_second].round(1) : 0.0`, `drafts_offered: stats ? stats.fetch(:drafts_offered, 0) : 0`, `drafts_accepted: stats ? stats.fetch(:drafts_accepted, 0) : 0`.
+
+**Détection de la déconnexion client** : dans `stream_response`, le `rescue Errno::EPIPE, Errno::ECONNRESET, IOError` indique que le client s'est déconnecté. Pour que l'enregistrement porte `finish: 'disconnect'`, ajouter un flag `disconnected = false` dans `completion`, le passer au proc `generate`, et dans `stream_response` le mettre à `true` avant le `rescue` (ou utiliser une closure partagée). Le proc `generate` vérifie ce flag dans son `ensure` : si `disconnected`, `finish = 'disconnect'` sinon `finish = reason` (ou `'error'` si exception).
 
 Ne rien ajouter dans `completion` avant le proc `generate` : les validations (`ArgumentError`, 404, 415, 405) doivent continuer à échouer avant toute génération et ne rien enregistrer.
 
@@ -527,9 +534,10 @@ Expected: FAIL (404 Unknown endpoint, ou 500 si la route touche `@slot`).
 ```ruby
     def metrics_json(all_requests:)
       snapshot = metrics.snapshot(all_requests: all_requests)
-      snapshot[:totals] = snapshot[:totals].merge(created: @created)
+      # snapshot returns defensive copies (Task 1), so merge is safe
+      totals = snapshot[:totals].merge(created: @created)
       {engine: {model: @name, max_context: @capacity, images: !@images.nil?}}
-        .merge(snapshot).merge(time: Time.now.to_f)
+        .merge(snapshot).merge(totals: totals, time: Time.now.to_f)
     end
 ```
 
