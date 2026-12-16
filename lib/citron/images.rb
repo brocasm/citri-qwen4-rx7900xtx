@@ -129,7 +129,7 @@ module Citron
     def append_text(ids, slot, upcoming, base)
       n = ids.size
       t = (upcoming...upcoming+n).to_a
-      @table << t.zip(t, t, t.map(&:succ), Array.new(n, base)).flatten!.pack('L*')
+      @table << (t.zip(t, t, t.map(&:succ), Array.new(n, base)).flatten!.pack('L*')) if n.positive?
       @ids.concat(ids)
       # Per token: (u, u, u), then the first member of the pool it ends: three
       # tokens earlier, from the table when that falls before this chunk.
