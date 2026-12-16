@@ -58,6 +58,14 @@ class MetricsTest < Minitest::Test
     assert_equal 'r5', snapshot[:requests].last[:id]
   end
 
+  def test_snapshot_records_are_isolated_from_history
+    m = Citron::Metrics.new
+    record(m)
+    first = m.snapshot[:requests].first
+    first[:finish] = 'mutated'
+    assert_equal 'stop', m.snapshot[:requests].first[:finish]
+  end
+
   def test_live_state_transitions
     m = Citron::Metrics.new
     assert_equal 'idle', m.snapshot[:live][:state]

@@ -72,7 +72,8 @@ module Citron
 
     def snapshot(all_requests: false)
       @lock.synchronize do
-        requests = @history.reverse
+        requests = @history.map(&:dup)
+        requests = requests.reverse
         requests = requests.first(SNAPSHOT_LIMIT) unless all_requests
         {
           live: @live.dup,
