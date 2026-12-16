@@ -137,7 +137,7 @@ module Citron
       server = WEBrick::HTTPServer.new(BindAddress: host, Port: port, DocumentRoot: ui, AccessLog: [],
         DirectoryIndex: ['index.html'], MimeTypes: WEBrick::HTTPUtils::DefaultMimeTypes.merge(
           'webmanifest'=>'application/manifest+json', 'mjs'=>'application/javascript', 'wasm'=>'application/wasm'))
-      %w[/v1 /props /slots /health /tools].each do |prefix|
+      %w[/v1 /props /slots /health /tools /metrics].each do |prefix|
         server.mount_proc(prefix) { |req,res| handle(req,res) }
       end
       server
@@ -147,12 +147,16 @@ module Citron
       res['Content-Type'] = 'application/json'
       route = req.path
       method = req.request_method
+      params = WEBrick::HTTPUtils.parse_query(req.query_string.to_s)
       model = {id: @name, object: 'model', created: @created, owned_by: 'citron'}
       result = case route
                when '/health' then {status: 'ok'}
                when '/props' then properties
                when '/tools' then []
                when '/slots' then [{id: 0, is_processing: @slot.locked?, n_ctx: @capacity}]
+               when '/metrics'
+                 return error(res, 405, 'Use GET') unless %w[GET HEAD].include?(method)
+                 result = metrics_json(all_requests: params['all_requests'] == 'true')
                when '/v1/models' then {object: 'list', data: [model]}
                when "/v1/models/#{@name}" then model
                when '/v1/chat/completions', '/v1/completions'
@@ -195,6 +199,14 @@ module Citron
 
     # Tests allocate a Server without initialize, so build Metrics defensively.
     def metrics = (@metrics ||= Metrics.new)
+
+    def metrics_json(all_requests:)
+      snapshot = metrics.snapshot(all_requests: all_requests)
+      # snapshot returns defensive copies (Task 1), so merge is safe
+      totals = snapshot[:totals].merge(created: @created)
+      {engine: {model: @name, max_context: @capacity, images: !@images.nil?}}
+        .merge(snapshot).merge(totals: totals, time: Time.now.to_f)
+    end
 
     def completion(res, data, chat, conversation_id)
       raise ArgumentError, 'only one choice is supported' unless data.fetch('n',1) == 1

@@ -3,10 +3,13 @@ require 'stringio'
 require_relative '../lib/citron/server'
 
 class ServerTest < Minitest::Test
-  Request = Struct.new(:path,:request_method,:body) do
-    def [](name) = (name == 'content-type' ? 'application/json' : nil)
+  Request = Struct.new(:path,:request_method,:body,:headers,:query_string) do
+    def [](name)
+      (headers || {})[name.to_s.downcase] || (name == 'content-type' ? 'application/json' : nil)
+    end
   end
   Response = Struct.new(:status,:body,:chunked) do
+    def [](key) = (@headers ||= {})[key]
     def []=(key,value)
       (@headers ||= {})[key] = value
     end
@@ -48,6 +51,12 @@ class ServerTest < Minitest::Test
       end
     end
     [res.status,res.body]
+  end
+
+  def get(path, headers: {}, query: '')
+    res = Response.new(200)
+    @server.handle(Request.new(path, 'GET', nil, headers, query), res)
+    [res.status, res.body, res]
   end
 
   def test_request_overrides_server_defaults_for_one_turn
@@ -317,5 +326,56 @@ class ServerTest < Minitest::Test
     assert_equal 1, snapshot[:totals][:requests]
     assert_equal 'disconnect', snapshot[:requests].first[:finish]
     assert_equal 'idle', snapshot[:live][:state]
+  end
+
+  def test_metrics_json_defaults
+    @server.instance_variable_set(:@created, 123)
+    status, body = get('/metrics')
+    assert_equal 200, status
+    data = JSON.parse(body)
+    assert_equal({'model' => 'test-model', 'max_context' => 128, 'images' => false}, data['engine'])
+    assert_equal 'idle', data.dig('live', 'state')
+    assert_equal false, data.dig('live', 'busy')
+    assert_equal 0, data.dig('live', 'generated')
+    assert_equal [], data['requests']
+    assert_equal 0, data['requests_kept']
+    assert_equal 0, data.dig('totals', 'requests')
+    assert_equal 0, data.dig('totals', 'drafts_offered')
+    assert_equal 123, data.dig('totals', 'created')
+    assert_kind_of Numeric, data['time']
+  end
+
+  def test_metrics_json_all_requests
+    m = @server.send(:metrics)
+    13.times do |i|
+      m.record(id: "r#{i}", time: 100.0, duration_s: 1.0, finish: 'stop', prompt_tokens: 2,
+               cached_tokens: 0, output_tokens: 1, prompt_ms: 1.0, decode_ms: 1.0, decode_tok_s: 1.0)
+    end
+    _, body = get('/metrics')
+    data = JSON.parse(body)
+    assert_equal 12, data['requests'].size
+    assert_equal 'r12', data['requests'].first['id']
+    assert_equal 13, data['requests_kept']
+    _, all_body = get('/metrics', query: 'all_requests=true')
+    all = JSON.parse(all_body)
+    assert_equal 13, all['requests'].size
+    assert_equal 'r12', all['requests'].first['id']
+    assert_equal 'r0', all['requests'].last['id']
+  end
+
+  def test_metrics_does_not_take_the_generation_slot
+    slot = @server.instance_variable_get(:@slot)
+    slot.lock
+    status, body = get('/metrics')
+    assert_equal 200, status
+    assert_equal 'idle', JSON.parse(body).dig('live', 'state')
+  ensure
+    slot.unlock
+  end
+
+  def test_metrics_rejects_post
+    res = Response.new(200)
+    @server.handle(Request.new('/metrics', 'POST', nil, {}, ''), res)
+    assert_equal 405, res.status
   end
 end
