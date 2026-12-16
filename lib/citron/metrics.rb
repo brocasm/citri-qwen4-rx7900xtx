@@ -10,7 +10,7 @@ module Citron
     def initialize
       @lock = Mutex.new
       @history = []
-      @totals = {requests: 0, prompt_tokens: 0, cached_tokens: 0, output_tokens: 0,
+      @totals = {requests: 0, rejected: 0, prompt_tokens: 0, cached_tokens: 0, output_tokens: 0,
                  prompt_ms: 0.0, decode_ms: 0.0, drafts_offered: 0, drafts_accepted: 0}
       @live = {state: 'idle', busy: false, elapsed_s: 0.0, prompt_tokens: 0, generated: 0, tok_s: 0.0}
       @started_at = nil
@@ -53,6 +53,7 @@ module Citron
                drafts_offered: 0, drafts_accepted: 0)
       @lock.synchronize do
         @totals[:requests] += 1
+        @totals[:rejected] += 1 if finish == 'rejected'
         @totals[:prompt_tokens] += prompt_tokens
         @totals[:cached_tokens] += cached_tokens
         @totals[:output_tokens] += output_tokens
@@ -100,6 +101,7 @@ module Citron
         add_gauge(lines, 'llamacpp:predicted_tokens_seconds', 'Average generation throughput in tokens/s', decode_tok_s)
         add_gauge(lines, 'llamacpp:requests_processing', 'Requests running', busy ? 1 : 0)
         add_counter(lines, 'citron:requests_total', 'Requests finished', totals[:requests])
+        add_counter(lines, 'citron:requests_rejected_total', 'Requests refused by the memory guard', totals[:rejected])
         add_counter(lines, 'citron:drafts_offered_total', 'Speculative draft tokens offered', totals[:drafts_offered])
         add_counter(lines, 'citron:drafts_accepted_total', 'Speculative draft tokens accepted', totals[:drafts_accepted])
         add_gauge(lines, 'citron:model_loaded', '1 while the model is loaded', 1)

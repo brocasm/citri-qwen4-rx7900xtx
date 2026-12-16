@@ -399,7 +399,7 @@ class ServerTest < Minitest::Test
     status, body, res = get('/metrics/prometheus')
     assert_equal 200, status
     assert_equal 'text/plain; version=0.0.4; charset=utf-8', res['Content-Type']
-    assert_equal 10, body.scan(/^# TYPE /).size
+    assert_equal 11, body.scan(/^# TYPE /).size
     assert_includes body, "llamacpp:prompt_tokens_total 6\n"
     assert_includes body, "citron:requests_total 1\n"
     assert_includes body, "citron:model_loaded 1\n"
@@ -456,6 +456,16 @@ class ServerTest < Minitest::Test
     end
   end
 
+  def test_memory_guard_refuses_stream_requests_with_503
+    Citron::Server.stub(:available_memory_bytes, 512*1024**2) do
+      status, body = request({messages: [{role: 'user', content: 'Hi'}], stream: true})
+      assert_equal 503, status
+      error = JSON.parse(body).fetch('error')
+      assert_equal 'memory_guard', error.fetch('code')
+      refute_match(/data:/, body, 'a refused stream must not emit SSE frames')
+    end
+  end
+
   def test_memory_guard_passes_when_ram_is_available
     Citron::Server.stub(:available_memory_bytes, 16*1024**3) do
       status, = request({messages: [{role: 'user', content: 'Hi'}]}, pieces: ['hello'])
@@ -469,6 +479,32 @@ class ServerTest < Minitest::Test
       status, = request({messages: [{role: 'user', content: 'Hi'}]}, pieces: ['hello'])
       assert_equal 200, status
       refute @cache.dropped?
+    end
+  end
+
+  def test_refused_requests_are_counted_as_rejected_metrics
+    Citron::Server.stub(:available_memory_bytes, 512*1024**2) do
+      status, = request({messages: [{role: 'user', content: 'Hi'}]})
+      assert_equal 503, status
+      snapshot = @server.send(:metrics).snapshot
+      assert_equal 1, snapshot[:totals][:requests]
+      assert_equal 'rejected', snapshot[:requests].last[:finish]
+      assert_equal 0, snapshot[:requests].last[:output_tokens]
+    end
+  end
+
+  def test_guard_disables_itself_when_the_floor_environment_is_invalid
+    env = ENV.fetch('CITRON_MEMORY_FLOOR_MIB', '2048')
+    begin
+      ENV['CITRON_MEMORY_FLOOR_MIB'] = 'typo'
+      _, err = capture_io do
+        assert_equal 2048, Citron::Server.memory_floor_mib
+      end
+      assert_match(/invalid CITRON_MEMORY_FLOOR_MIB/, err)
+      # Invalid values must not silently disable the guard.
+      assert_equal 2048, Citron::Server.memory_floor_mib
+    ensure
+      ENV['CITRON_MEMORY_FLOOR_MIB'] = env
     end
   end
 end

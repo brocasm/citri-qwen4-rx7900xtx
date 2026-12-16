@@ -14,7 +14,7 @@ class MetricsTest < Minitest::Test
     m = Citron::Metrics.new
     record(m)
     snapshot = m.snapshot
-    assert_equal({requests: 1, prompt_tokens: 10, cached_tokens: 4, output_tokens: 2,
+    assert_equal({requests: 1, rejected: 0, prompt_tokens: 10, cached_tokens: 4, output_tokens: 2,
                   prompt_ms: 1000.0, decode_ms: 500.0, drafts_offered: 0, drafts_accepted: 0},
                  snapshot[:totals])
     assert_equal 1, snapshot[:requests_kept]
@@ -90,7 +90,7 @@ class MetricsTest < Minitest::Test
     m = Citron::Metrics.new
     record(m)
     text = m.prometheus
-    assert_equal 10, text.scan(/^# TYPE /).size
+    assert_equal 11, text.scan(/^# TYPE /).size
     {
       'llamacpp:prompt_tokens_total' => '6',
       'llamacpp:prompt_tokens_cached_total' => '4',
@@ -113,5 +113,16 @@ class MetricsTest < Minitest::Test
     m = Citron::Metrics.new
     m.begin_generation(1)
     assert_includes m.prometheus, "llamacpp:requests_processing 1\n"
+  end
+
+  def test_rejected_requests_are_counted
+    m = Citron::Metrics.new
+    record(m, finish: 'rejected', output_tokens: 0)
+    snapshot = m.snapshot
+    assert_equal 1, snapshot[:totals][:requests]
+    assert_equal 'rejected', snapshot[:requests].last[:finish]
+    text = m.prometheus
+    assert_includes text, "# TYPE citron:requests_rejected_total counter\n"
+    assert_includes text, "citron:requests_rejected_total 1\n"
   end
 end

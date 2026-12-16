@@ -126,4 +126,20 @@ class PromptCacheTest < Minitest::Test
       assert_equal 3,warm(cache,[1,2,3,4])
     end
   end
+
+  def test_resident_bytes_counts_parked_live_and_checkpoint_bytes
+    with_cache do |cache|
+      assert_equal 0,cache.resident_bytes
+      assert_equal 0,warm(cache,[1,2,3],'A')
+      # No park yet: live graph kv (2 tokens) + one checkpoint's state bytes.
+      assert_equal 2*8 + 16,cache.resident_bytes
+      assert_equal 0,warm(cache,[1,2,3,4],'B')
+      # B parks A (kv + state + tokens + A's checkpoints), plus B's live kv and checkpoint.
+      parked = cache.instance_variable_get(:@parked)
+      assert_equal 1,parked.size
+      assert_equal parked.sum(&:bytes) + 3*8 + 16,cache.resident_bytes
+      cache.drop_all
+      assert_equal 0,cache.resident_bytes
+    end
+  end
 end
