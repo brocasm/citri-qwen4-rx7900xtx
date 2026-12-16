@@ -112,6 +112,35 @@ Règles transverses : l'orchestrateur tranche technique seul, produit selon mém
 gate humain sur doute produit ; `model-aware-delegation`/`ORCHESTRATION_RULES_EN` référencés
 comme règles de parallélisation (mono-slot → séquentiel).
 
+## Décisions builder (tri du builder check)
+
+### 1. Contrôleur d'exécution (question 1)
+
+**L'orchestrateur est le contrôleur subagent-driven-development** (profondeur 1) : il dispatche
+`orch-build` comme implémenteur **une tâche par dispatch** (prompt de type `implementer-prompt.md`)
+et `orch-review` comme reviewer par tâche. Pas de nesting (évite le conflit docs sur
+`experimental.subagent_depth`), pas de permission `subagent` à accorder aux agents, et la
+séquentialité « une phase à la fois » est triviale. Le prompt de `orch-build` est donc un prompt
+d'implémenteur mono-tâche, pas un contrôleur.
+
+### 2. Triage des findings bloquants (question 2)
+
+Les agents (`orch-plan`, `orch-review`) ne classent **bloquant que du niveau produit**
+(périmètre, intent, ce qu'on construit/exclut). Un finding technique/mécanique est
+non-bloquant par définition (corrigé pendant l'exécution). L'orchestrateur peut requalifier un
+flag « bloquant » **uniquement avec justification écrite** dans son rapport de triage ; le gate
+humain se déclenche si le point reste bloquant après triage. Le skill documente cette règle de
+triage (précédence + justification requise) dans sa section gate.
+
+### 3. Isolation de l'espace de travail (question 3)
+
+Le skill **privilégie** l'isolation (worktree git, contrat `using-git-worktrees` / SDD) pour la
+phase d'exécution, mais **accepte la poursuite sur une branche feature existante** quand la
+session y est déjà (cas courant : branche `metrics` du repo citron). Phase 6 : terminer via
+`finishing-a-development-branch` (merge/PR selon le projet). Pas de mandate rigide : le choix
+worktree-vs-branche est une décision de workflow que l'orchestrateur prend, signalée dans son
+rapport de phase.
+
 ## Left to the builder
 
 - Nom exact des agents (`orch-plan`/`orch-review`/`orch-build` proposé) et du skill.
