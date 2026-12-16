@@ -321,7 +321,7 @@ git commit -m "Record completed requests in server metrics"
 
 **Interfaces:**
 - Consumes: Task 2 (`metrics`, `Timings#on_token`, `Metrics#record`).
-- Note: Task 2 pose un premier `ensure` basique ; Task 3 le remplace par la version complète `begin`/`ensure` avec `finish` correctement affecté. L'overlap est accepté (chaque tâche a son cycle TDD propre).
+- Note: le code Task 2 n'a **aucun** `ensure` (contrairement à ce que pouvait suggérer une note précédente) — Task 3 doit **remplacer** le bloc `generate` par la version complète `begin`/`ensure` avec `finish` correctement affecté (pas l'augmenter). L'overlap est accepté (chaque tâche a son cycle TDD propre).
 - Produces: le proc `generate` de `completion` enregistre toujours dans un `ensure` : `finish` vaut la raison de succès, ou `'error'` si une exception traverse la génération ; l'état live revient toujours à `idle` ; les rejets avant génération n'enregistrent rien.
 
 - [ ] **Step 1: Write the failing tests**
