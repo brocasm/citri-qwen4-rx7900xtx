@@ -4,6 +4,7 @@ require 'webrick'
 require_relative '../citron'
 require_relative 'chat'
 require_relative 'metrics'
+require_relative 'monitor_page'
 require_relative 'prompt_cache'
 
 module Citron
@@ -138,7 +139,7 @@ module Citron
       server = WEBrick::HTTPServer.new(BindAddress: host, Port: port, DocumentRoot: ui, AccessLog: [],
         DirectoryIndex: ['index.html'], MimeTypes: WEBrick::HTTPUtils::DefaultMimeTypes.merge(
           'webmanifest'=>'application/manifest+json', 'mjs'=>'application/javascript', 'wasm'=>'application/wasm'))
-      %w[/v1 /props /slots /health /tools /metrics].each do |prefix|
+      %w[/v1 /props /slots /health /tools /metrics /monitor].each do |prefix|
         server.mount_proc(prefix) { |req,res| handle(req,res) }
       end
       server
@@ -163,6 +164,11 @@ module Citron
                    return
                  end
                  result = metrics_json(all_requests: params['all_requests'] == 'true')
+               when '/monitor'
+                 return error(res, 405, 'Use GET') unless %w[GET HEAD].include?(method)
+                 res['Content-Type'] = 'text/html; charset=utf-8'
+                 res.body = MonitorPage.monitor_page
+                 return
                when '/v1/models' then {object: 'list', data: [model]}
                when "/v1/models/#{@name}" then model
                when '/v1/chat/completions', '/v1/completions'

@@ -461,4 +461,23 @@ class ServerTest < Minitest::Test
     assert_equal 200, status
     assert_equal 'test-model', JSON.parse(body).dig('engine', 'model')
   end
+
+  def test_monitor_page
+    status, body, res = get('/monitor')
+    assert_equal 200, status
+    assert_equal 'text/html; charset=utf-8', res['Content-Type']
+    assert_includes body, '<title>Citron Monitor</title>'
+    %w[model state requests-kept last-wall decode-speed requests theme].each do |id|
+      assert_includes body, %(id="#{id}")
+    end
+    assert_includes body, '/metrics?all_requests=true'
+    assert_includes body, 'setInterval(poll, 2000)'
+    assert_includes body, 'localStorage'
+  end
+
+  def test_monitor_rejects_post
+    res = Response.new(200)
+    @server.handle(Request.new('/monitor', 'POST', nil, {}, ''), res)
+    assert_equal 405, res.status
+  end
 end
