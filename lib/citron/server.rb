@@ -155,8 +155,13 @@ module Citron
                when '/props' then properties
                when '/tools' then []
                when '/slots' then [{id: 0, is_processing: @slot.locked?, n_ctx: @capacity}]
-               when '/metrics'
+               when '/metrics', '/metrics/prometheus'
                  return error(res, 405, 'Use GET') unless %w[GET HEAD].include?(method)
+                 if route == '/metrics/prometheus' || prometheus?(req, params)
+                   res['Content-Type'] = 'text/plain; version=0.0.4; charset=utf-8'
+                   res.body = metrics.prometheus
+                   return
+                 end
                  result = metrics_json(all_requests: params['all_requests'] == 'true')
                when '/v1/models' then {object: 'list', data: [model]}
                when "/v1/models/#{@name}" then model
@@ -207,6 +212,11 @@ module Citron
       totals = snapshot[:totals].merge(created: @created)
       {engine: {model: @name, max_context: @capacity, images: !@images.nil?}}
         .merge(snapshot).merge(totals: totals, time: Time.now.to_f)
+    end
+
+    def prometheus?(req, params)
+      accept = req['accept'].to_s.downcase
+      params['format'] == 'prometheus' || accept.include?('text/plain') || accept.include?('openmetrics')
     end
 
     def completion(res, data, chat, conversation_id)
