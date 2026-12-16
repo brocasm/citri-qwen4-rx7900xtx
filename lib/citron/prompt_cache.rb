@@ -19,6 +19,18 @@ module Citron
       @model, @vocab, @capacity, @draft, @gpu_index = model, vocab, capacity, draft, gpu_index
     end
 
+    # Rough host-memory estimate of everything the cache can hold: parked
+    # session payloads plus the live checkpoints and KV of the active graph.
+    # Used by the server to reject requests before a long prompt can push the
+    # machine into swap exhaustion, rather than letting the kernel crash it.
+    def resident_bytes
+      bytes = @parked.sum(&:bytes)
+      if @target
+        bytes += @target.kv_bytes(@target.position) + @checkpoints.size*state_bytes
+      end
+      bytes
+    end
+
     def close
       @parked.clear
       release_graph
@@ -28,6 +40,13 @@ module Citron
       @lifetime&.close
       @lifetime = @configuration = @target = @drafter = nil
       @checkpoints = {}
+    end
+
+    # Drops every cached payload (parked sessions, checkpoints) and releases the
+    # resident graph, leaving no host-side history. The next request starts cold.
+    def drop_all
+      @parked.clear
+      release_graph
     end
 
     def generate(ids, limit, sampling:, seed:, reuse:, key: nil, timings: nil, &emit)

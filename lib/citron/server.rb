@@ -92,6 +92,19 @@ module Citron
 
     UI_DIRS = %w[deps/llama.cpp/ui/apps/chat/dist build/citron-ui/dist].map { |p| File.expand_path("../../#{p}", __dir__) }.freeze
     SAMPLE_FIELDS = %w[temperature reasoning_temperature top_k top_p min_p presence_penalty repetition_penalty].freeze
+    # Refuse new generations below this much MemAvailable. Long prompts grow the
+    # host-side checkpoint history; without a floor the machine exhausts RAM and
+    # the kernel kills processes instead of Citron answering with an error.
+    MEMORY_FLOOR_MIB = ENV.fetch('CITRON_MEMORY_FLOOR_MIB', '2048').to_i
+
+    def self.available_memory_bytes
+      meminfo = File.read('/proc/meminfo')
+      available = meminfo[/MemAvailable:\s+(\d+)/, 1]&.to_i
+      raise 'MemAvailable unavailable' unless available
+      available*1024
+    rescue SystemCallError, StandardError
+      nil
+    end
 
     def self.listen(path, host: '127.0.0.1', port: 8080, **options)
       ui = UI_DIRS.find { |dir| File.file?(File.join(dir, 'index.html')) }
@@ -205,7 +218,25 @@ module Citron
 
     def error(res, status, message, code = nil)
       res.status = status
-      res.body = JSON.generate(error: {message: message, type: status == 500 ? 'server_error' : 'invalid_request_error', code: code})
+      type = status == 500 ? 'server_error' : status == 503 ? 'server_error' : 'invalid_request_error'
+      res.body = JSON.generate(error: {message: message, type: type, code: code})
+    end
+
+    # Guard rail: check host RAM before a generation can grow the checkpoint
+    # history. Below the floor, drop cached payloads so the next request starts
+    # cold, and refuse with 503 instead of letting the kernel crash the box.
+    def memory_guard(res, ids)
+      return true unless MEMORY_FLOOR_MIB.positive?
+      available = self.class.available_memory_bytes
+      return true unless available
+      floor = MEMORY_FLOOR_MIB*1024**2
+      if available < floor
+        warn "citron: memory guard: #{available/1024**2} MiB available < #{MEMORY_FLOOR_MIB} MiB floor; dropping cache"
+        @cache.drop_all
+        error(res, 503, "Server memory too low (#{available/1024**2} MiB available, floor #{MEMORY_FLOOR_MIB} MiB)", 'memory_guard')
+        return false
+      end
+      true
     end
 
     # Tests allocate a Server without initialize, so build Metrics defensively.
@@ -215,7 +246,11 @@ module Citron
       snapshot = metrics.snapshot(all_requests: all_requests)
       # snapshot returns defensive copies (Task 1), so merge is safe
       totals = snapshot[:totals].merge(created: @created)
-      {engine: {model: @name, max_context: @capacity, images: !@images.nil?}}
+      available = self.class.available_memory_bytes
+      {engine: {model: @name, max_context: @capacity, images: !@images.nil?,
+                memory_floor_mib: MEMORY_FLOOR_MIB,
+                memory_available_mib: available && available/1024**2,
+                cache_resident_mib: @cache ? @cache.resident_bytes/1024**2 : 0}}
         .merge(snapshot).merge(totals: totals, time: Time.now.to_f)
     end
 
@@ -259,6 +294,7 @@ module Citron
       ids = with_images(ids, conversation.images) if chat
       room = @capacity - ids.length
       raise ArgumentError, "prompt has #{ids.length} tokens with a context size of #{@capacity}" unless room.positive?
+      return unless memory_guard(res, ids)
       pre_encode = data['n_predict'] == 0 && !data.key?('max_tokens') && !data.key?('max_completion_tokens')
       limit = data.fetch('max_completion_tokens') { data.fetch('max_tokens') { data.fetch('n_predict', @max_output_tokens || room) } }
       limit = room if limit == -1 && !data.key?('max_completion_tokens')

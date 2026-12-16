@@ -26,6 +26,10 @@ class ServerTest < Minitest::Test
     @server.instance_variable_set(:@specials, [])
     @cache = Struct.new(:cached_tokens).new(0)
     @cache.define_singleton_method(:generate) { }
+    @cache.define_singleton_method(:resident_bytes) { 0 }
+    @dropped = false
+    @cache.define_singleton_method(:drop_all) { @dropped = true }
+    @cache.define_singleton_method(:dropped?) { @dropped }
     @server.instance_variable_set(:@cache, @cache)
   end
 
@@ -333,7 +337,12 @@ class ServerTest < Minitest::Test
     status, body = get('/metrics')
     assert_equal 200, status
     data = JSON.parse(body)
-    assert_equal({'model' => 'test-model', 'max_context' => 128, 'images' => false}, data['engine'])
+    engine = data['engine']
+    assert_equal({'model' => 'test-model', 'max_context' => 128, 'images' => false},
+                 engine.slice('model', 'max_context', 'images'))
+    assert_equal 2048, engine['memory_floor_mib']
+    assert_equal 0, engine['cache_resident_mib']
+    assert_kind_of(Integer, engine['memory_available_mib'])
     assert_equal 'idle', data.dig('live', 'state')
     assert_equal false, data.dig('live', 'busy')
     assert_equal 0, data.dig('live', 'generated')
@@ -433,5 +442,33 @@ class ServerTest < Minitest::Test
     res = Response.new(200)
     @server.handle(Request.new('/monitor', 'POST', nil, {}, ''), res)
     assert_equal 405, res.status
+  end
+
+  def test_memory_guard_refuses_low_ram_with_503_and_drops_the_cache
+    Citron::Server.stub(:available_memory_bytes, 512*1024**2) do
+      status, body = request({messages: [{role: 'user', content: 'Hi'}]})
+      assert_equal 503, status
+      error = JSON.parse(body).fetch('error')
+      assert_equal 'memory_guard', error.fetch('code')
+      assert_equal 'server_error', error.fetch('type')
+      assert_match(/too low/, error.fetch('message'))
+      assert @cache.dropped?, 'the guard must drop cached payloads'
+    end
+  end
+
+  def test_memory_guard_passes_when_ram_is_available
+    Citron::Server.stub(:available_memory_bytes, 16*1024**3) do
+      status, = request({messages: [{role: 'user', content: 'Hi'}]}, pieces: ['hello'])
+      assert_equal 200, status
+      refute @cache.dropped?, 'available RAM must not drop the cache'
+    end
+  end
+
+  def test_memory_guard_is_silent_when_meminfo_is_unreadable
+    Citron::Server.stub(:available_memory_bytes, nil) do
+      status, = request({messages: [{role: 'user', content: 'Hi'}]}, pieces: ['hello'])
+      assert_equal 200, status
+      refute @cache.dropped?
+    end
   end
 end
