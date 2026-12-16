@@ -252,4 +252,61 @@ class ServerTest < Minitest::Test
     request({messages: [{role: 'user', content: 'Hi'}], seed: 7}, pieces: ['x']) { |_, s, _| seeds << s }
     assert_equal 7, seeds.last
   end
+
+  def test_timings_reports_each_token_to_on_token
+    timings = Citron::Server::Timings.new
+    seen = []
+    timings.on_token = ->(n) { seen << n }
+    timings.start_prompt(2, 0)
+    timings.finish_prompt
+    timings.record_token
+    timings.record_token
+    assert_equal [1, 2], seen
+  end
+
+  def test_completion_records_totals_and_history
+    @cache.cached_tokens = 1
+    status, body = request({messages: [{role: 'user', content: 'Hello'}]}, pieces: %w[a b])
+    assert_equal 200, status
+    response = JSON.parse(body)
+    snapshot = @server.send(:metrics).snapshot
+    assert_equal 1, snapshot[:totals][:requests]
+    assert_equal 2, snapshot[:totals][:prompt_tokens]
+    assert_equal 1, snapshot[:totals][:cached_tokens]
+    assert_equal 2, snapshot[:totals][:output_tokens]
+    record = snapshot[:requests].first
+    assert_equal response['id'], record[:id]
+    assert_equal 'stop', record[:finish]
+    assert_equal 2, record[:prompt_tokens]
+    assert_equal 1, record[:cached_tokens]
+    assert_equal 2, record[:output_tokens]
+    assert_kind_of Numeric, record[:duration_s]
+    assert_equal 0, record[:drafts_offered]
+    assert_equal 'idle', snapshot[:live][:state]
+  end
+
+  def test_metrics_live_tracks_tokens_during_generation
+    seen = []
+    res = Response.new(200)
+    req = Request.new('/v1/completions', 'POST', JSON.generate(prompt: 'Hi'))
+    generate = lambda do |ids, limit, timings:, **, &emit|
+      timings.start_prompt(ids.size, 0)
+      timings.finish_prompt
+      emit.call(0)
+      seen << @server.send(:metrics).snapshot[:live]
+    end
+    capture_io do
+      Citron::Vocab.stub(:tokens, [11]) do
+        Citron::Vocab.stub(:piece, ->(_, _) { 'x' }) do
+          @cache.stub(:generate, generate) { @server.handle(req, res) }
+        end
+      end
+    end
+    assert_equal 200, res.status
+    assert_equal 'generating', seen.first[:state]
+    assert_equal 1, seen.first[:generated]
+    live = @server.send(:metrics).snapshot[:live]
+    assert_equal 'idle', live[:state]
+    refute live[:busy]
+  end
 end

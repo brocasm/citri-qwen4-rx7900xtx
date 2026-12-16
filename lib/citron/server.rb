@@ -3,6 +3,7 @@ require 'securerandom'
 require 'webrick'
 require_relative '../citron'
 require_relative 'chat'
+require_relative 'metrics'
 require_relative 'prompt_cache'
 
 module Citron
@@ -11,6 +12,8 @@ module Citron
       attr_reader :predicted_n
       # Called with llama.cpp's prompt_progress fields during prefill.
       attr_accessor :on_progress
+      # Called with predicted_n after each generated token.
+      attr_accessor :on_token
 
       def start_prompt(fresh, cached)
         @prompt_n, @cache_n = fresh, cached
@@ -39,6 +42,7 @@ module Citron
       def record_token
         @predicted_n += 1
         @last_token = clock
+        @on_token&.call(@predicted_n)
       end
 
       def to_h
@@ -121,6 +125,7 @@ module Citron
                                storage:cache_storage,images:@images)
       @slot = Mutex.new
       @created = Time.now.to_i
+      @metrics = Metrics.new
     end
 
     def close
@@ -189,6 +194,9 @@ module Citron
       res.body = JSON.generate(error: {message: message, type: status == 500 ? 'server_error' : 'invalid_request_error', code: code})
     end
 
+    # Tests allocate a Server without initialize, so build Metrics defensively.
+    def metrics = (@metrics ||= Metrics.new)
+
     def completion(res, data, chat, conversation_id)
       raise ArgumentError, 'only one choice is supported' unless data.fetch('n',1) == 1
       if data['logprobs'] || (data['logit_bias'] && data['logit_bias'] != {}) || data['echo'] || data['suffix']
@@ -247,11 +255,27 @@ module Citron
       timings = Timings.new
       generate = proc do |&emit|
         @slot.synchronize do
+          started_at = Time.now.to_f
+          started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          metrics.begin_generation(ids.size)
+          timings.on_token = ->(n) { metrics.token(n) }
           reason, usage = run_completion(timings, ids, limit, seed, sampling, stops, conversation, chat && effort != 'off', reuse, cache_key, &emit)
           stats = timings.to_h
           warn format("citron %s: prefill %d tokens (%.2f tok/s), %d cached; decode %d tokens (%.2f tok/s)",
                       base[:id], stats[:prompt_n], stats[:prompt_per_second], stats[:cache_n],
                       stats[:predicted_n], stats[:predicted_per_second])
+          metrics.end_generation
+          metrics.record(id: base[:id], time: started_at,
+                         duration_s: (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round(3),
+                         finish: reason,
+                         prompt_tokens: usage[:prompt_tokens],
+                         cached_tokens: usage.dig(:prompt_tokens_details, :cached_tokens),
+                         output_tokens: stats[:predicted_n],
+                         prompt_ms: stats[:prompt_ms],
+                         decode_ms: stats[:predicted_ms],
+                         decode_tok_s: stats[:predicted_per_second].round(1),
+                         drafts_offered: stats.fetch(:drafts_offered, 0),
+                         drafts_accepted: stats.fetch(:drafts_accepted, 0))
           [reason, usage, stats]
         end
       end
