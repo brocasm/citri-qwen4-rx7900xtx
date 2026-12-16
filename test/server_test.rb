@@ -378,4 +378,41 @@ class ServerTest < Minitest::Test
     @server.handle(Request.new('/metrics', 'POST', nil, {}, ''), res)
     assert_equal 405, res.status
   end
+
+  def seed_metrics_request
+    @server.send(:metrics).record(id: 'r1', time: 100.0, duration_s: 1.0, finish: 'stop',
+      prompt_tokens: 10, cached_tokens: 4, output_tokens: 2, prompt_ms: 1000.0,
+      decode_ms: 500.0, decode_tok_s: 4.0)
+  end
+
+  def test_metrics_prometheus_route
+    seed_metrics_request
+    status, body, res = get('/metrics/prometheus')
+    assert_equal 200, status
+    assert_equal 'text/plain; version=0.0.4; charset=utf-8', res['Content-Type']
+    assert_equal 10, body.scan(/^# TYPE /).size
+    assert_includes body, "llamacpp:prompt_tokens_total 6\n"
+    assert_includes body, "citron:requests_total 1\n"
+    assert_includes body, "citron:model_loaded 1\n"
+  end
+
+  def test_metrics_prometheus_via_accept_and_format
+    seed_metrics_request
+    expected = get('/metrics/prometheus')[1]
+    [
+      [{'accept' => 'text/plain'}, ''],
+      [{'accept' => 'application/openmetrics-text; version=1.0.0'}, ''],
+      [{}, 'format=prometheus']
+    ].each do |headers, query|
+      status, body = get('/metrics', headers: headers, query: query)
+      assert_equal 200, status
+      assert_equal expected, body
+    end
+  end
+
+  def test_metrics_accept_json_stays_json
+    status, body = get('/metrics', headers: {'accept' => 'application/json'})
+    assert_equal 200, status
+    assert_equal 'test-model', JSON.parse(body).dig('engine', 'model')
+  end
 end
