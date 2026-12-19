@@ -162,6 +162,8 @@ class MetricsTest < Minitest::Test
     live = m.snapshot[:live]
     assert_equal 3, live[:prompt_processed]
     assert_equal 7, live[:prompt_total]
+    assert_kind_of Float, live[:elapsed_s]
+    assert live[:tok_s] >= 0.0
     m.token(1)
     live = m.snapshot[:live]
     assert_equal 'generating', live[:state]
