@@ -151,10 +151,17 @@ class MetricsTest < Minitest::Test
     m = Citron::Metrics.new
     assert_equal 'idle', m.snapshot[:live][:state]
     refute m.snapshot[:live][:busy]
-    m.begin_generation(7)
+    m.begin_generation(7, 512)
     assert_equal 'reading', m.snapshot[:live][:state]
     assert m.snapshot[:live][:busy]
     assert_equal 7, m.snapshot[:live][:prompt_tokens]
+    assert_equal 0, m.snapshot[:live][:prompt_processed]
+    assert_equal 7, m.snapshot[:live][:prompt_total]
+    assert_equal 512, m.snapshot[:live][:max_output_tokens]
+    m.progress(3, 7)
+    live = m.snapshot[:live]
+    assert_equal 3, live[:prompt_processed]
+    assert_equal 7, live[:prompt_total]
     m.token(1)
     live = m.snapshot[:live]
     assert_equal 'generating', live[:state]
@@ -165,6 +172,7 @@ class MetricsTest < Minitest::Test
     assert_equal 'idle', m.snapshot[:live][:state]
     refute m.snapshot[:live][:busy]
     assert_equal 0, m.snapshot[:live][:generated]
+    assert_nil m.snapshot[:live][:max_output_tokens]
   end
 
   def test_prometheus_text
