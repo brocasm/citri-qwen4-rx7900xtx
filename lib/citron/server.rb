@@ -299,8 +299,9 @@ module Citron
           begin
             started_at = Time.now.to_f
             started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-            metrics.begin_generation(ids.size)
+            metrics.begin_generation(ids.size, limit)
             timings.on_token = ->(n) { metrics.token(n) }
+            timings.on_progress = ->(fields) { metrics.progress(fields[:processed], fields[:total]) }
             reason, usage = run_completion(timings, ids, limit, seed, sampling, stops, conversation, chat && effort != 'off', reuse, cache_key, &collect)
             stats = timings.to_h
             warn format("citron %s: prefill %d tokens (%.2f tok/s), %d cached; decode %d tokens (%.2f tok/s)",
@@ -365,9 +366,11 @@ module Citron
           send_event.call(event)
         end
         chunk.call(:role, 'assistant', nil) if chat
-        # With return_progress, report prefill progress as llama-server does.
+        # With return_progress, report prefill progress as llama-server does,
+        # and feed the metrics live state so /monitor can draw a progress bar.
         if progress
           progress.on_progress = lambda do |fields|
+            metrics.progress(fields[:processed], fields[:total])
             choice = chat ? {delta: {}} : {text: ''}
             send_event.call(base.merge(choices: [choice.merge(index: 0, finish_reason: nil)], prompt_progress: fields))
           end

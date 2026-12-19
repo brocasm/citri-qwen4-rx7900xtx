@@ -16,11 +16,20 @@ module Citron
       @started_at = nil
     end
 
-    def begin_generation(prompt_tokens)
+    def begin_generation(prompt_tokens, max_output_tokens = nil)
       @lock.synchronize do
         @started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         @live = {state: 'reading', busy: true, elapsed_s: 0.0,
-                 prompt_tokens: prompt_tokens, generated: 0, tok_s: 0.0}
+                 prompt_tokens: prompt_tokens, prompt_processed: 0, prompt_total: prompt_tokens,
+                 max_output_tokens: max_output_tokens, generated: 0, tok_s: 0.0}
+      end
+      nil
+    end
+
+    # Called during prefill with Timings#on_progress fields: {total, cache, processed, time_ms}.
+    def progress(processed, total)
+      @lock.synchronize do
+        @live = @live.merge(prompt_processed: processed, prompt_total: total)
       end
       nil
     end
@@ -43,7 +52,9 @@ module Citron
     def end_generation
       @lock.synchronize do
         @started_at = nil
-        @live = {state: 'idle', busy: false, elapsed_s: 0.0, prompt_tokens: 0, generated: 0, tok_s: 0.0}
+        @live = {state: 'idle', busy: false, elapsed_s: 0.0, prompt_tokens: 0,
+                 prompt_processed: 0, prompt_total: 0, max_output_tokens: nil,
+                 generated: 0, tok_s: 0.0}
       end
       nil
     end
