@@ -389,6 +389,8 @@ class ServerTest < Minitest::Test
     assert_equal 0, data.dig('totals', 'drafts_offered')
     assert_equal 123, data.dig('totals', 'created')
     assert_kind_of Numeric, data['time']
+    assert_equal 0, data.dig('stats', 'decode_tok_s', 'n')
+    assert_equal({}, data['finish_counts'])
   end
 
   def test_metrics_json_all_requests
@@ -407,6 +409,8 @@ class ServerTest < Minitest::Test
     assert_equal 13, all['requests'].size
     assert_equal 'r12', all['requests'].first['id']
     assert_equal 'r0', all['requests'].last['id']
+    assert_equal({'stop' => 13}, all['finish_counts'])
+    assert_equal 13, all.dig('stats', 'decode_tok_s', 'n')
   end
 
   def test_metrics_does_not_take_the_generation_slot

@@ -80,6 +80,8 @@ module Citron
           requests: requests,
           requests_kept: @history.size,
           totals: @totals.dup,
+          stats: compute_stats,
+          finish_counts: compute_finish_counts,
         }
       end
     end
@@ -108,6 +110,41 @@ module Citron
     end
 
     private
+
+    def compute_stats
+      decode = @history.filter_map { |r| v = r[:decode_tok_s].to_f; v if v > 0 }
+      prompt = @history.filter_map do |r|
+        ms = r[:prompt_ms].to_f
+        next unless ms > 0
+        v = (r[:prompt_tokens] - r[:cached_tokens]) / (ms / 1000.0)
+        v if v > 0
+      end
+      {decode_tok_s: aggregate(decode), prompt_tok_s: aggregate(prompt)}
+    end
+
+    def compute_finish_counts
+      counts = Hash.new(0)
+      @history.each { |r| counts[r[:finish]] += 1 }
+      counts
+    end
+
+    def aggregate(values)
+      return {mean: 0.0, median: 0.0, p95: 0.0, min: 0.0, max: 0.0, n: 0} if values.empty?
+      sorted = values.sort
+      n = sorted.size
+      mid = n.odd? ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
+      {mean: (values.sum / n.to_f).round(2), median: mid.round(2),
+       p95: percentile(sorted, 0.95).round(2), min: sorted.first.to_f.round(2),
+       max: sorted.last.to_f.round(2), n: n}
+    end
+
+    def percentile(sorted, p)
+      return sorted.first.to_f if sorted.size == 1
+      k = (sorted.size - 1) * p
+      lower = k.floor
+      upper = [lower + 1, sorted.size - 1].min
+      sorted[lower] + (sorted[upper] - sorted[lower]) * (k - lower)
+    end
 
     def add_counter(lines, name, help, value)
       lines << "# HELP #{name} #{help}\n# TYPE #{name} counter\n#{name} #{value}\n"

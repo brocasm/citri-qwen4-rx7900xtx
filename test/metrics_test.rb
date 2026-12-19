@@ -56,6 +56,48 @@ class MetricsTest < Minitest::Test
     assert_equal 'r0', all[:requests].last[:id]
   end
 
+  def test_snapshot_stats_decode_and_prompt
+    m = Citron::Metrics.new
+    [2, 4, 6, 8].each do |v|
+      record(m, decode_tok_s: v.to_f, prompt_tokens: v, cached_tokens: 0, prompt_ms: 1000.0)
+    end
+    stats = m.snapshot[:stats]
+    expected = {mean: 5.0, median: 5.0, p95: 7.7, min: 2.0, max: 8.0, n: 4}
+    assert_equal expected, stats[:decode_tok_s]
+    assert_equal expected, stats[:prompt_tok_s]
+  end
+
+  def test_snapshot_stats_subtract_cached_and_skip_nonpositive_rates
+    m = Citron::Metrics.new
+    record(m, prompt_tokens: 10, cached_tokens: 4, prompt_ms: 1000.0, decode_tok_s: 0.0)
+    record(m, prompt_tokens: 6, cached_tokens: 0, prompt_ms: 1000.0, decode_tok_s: 4.0)
+    record(m, prompt_tokens: 5, cached_tokens: 5, prompt_ms: 1000.0, decode_tok_s: 0.0)
+    record(m, prompt_tokens: 5, cached_tokens: 0, prompt_ms: 0.0, decode_tok_s: 0.0)
+    stats = m.snapshot[:stats]
+    assert_equal({mean: 6.0, median: 6.0, p95: 6.0, min: 6.0, max: 6.0, n: 2},
+                 stats[:prompt_tok_s])
+    assert_equal({mean: 4.0, median: 4.0, p95: 4.0, min: 4.0, max: 4.0, n: 1},
+                 stats[:decode_tok_s])
+  end
+
+  def test_snapshot_stats_default_to_zero_when_history_is_empty
+    snapshot = Citron::Metrics.new.snapshot
+    empty = {mean: 0.0, median: 0.0, p95: 0.0, min: 0.0, max: 0.0, n: 0}
+    assert_equal({decode_tok_s: empty, prompt_tok_s: empty}, snapshot[:stats])
+    assert_equal({}, snapshot[:finish_counts])
+  end
+
+  def test_snapshot_finish_counts
+    m = Citron::Metrics.new
+    record(m, finish: 'stop')
+    record(m, finish: 'stop')
+    record(m, finish: 'error', error_message: 'RuntimeError: boom')
+    record(m, finish: 'disconnect')
+    record(m, finish: 'tool_calls')
+    assert_equal({'stop' => 2, 'error' => 1, 'disconnect' => 1, 'tool_calls' => 1},
+                 m.snapshot[:finish_counts])
+  end
+
   def test_history_keeps_only_500_records
     m = Citron::Metrics.new
     505.times { |i| record(m, id: "r#{i}") }
