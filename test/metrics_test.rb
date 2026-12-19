@@ -108,6 +108,20 @@ class MetricsTest < Minitest::Test
     assert_equal 'r5', snapshot[:requests].last[:id]
   end
 
+  def test_snapshot_limit_caps_returned_requests
+    m = Citron::Metrics.new
+    15.times { |i| record(m, id: "r#{i}") }
+    snap = m.snapshot(limit: 5)
+    assert_equal 5, snap[:requests].size
+    assert_equal 'r14', snap[:requests].first[:id]
+    assert_equal 'r10', snap[:requests].last[:id]
+    assert_equal 15, snap[:requests_kept]
+    assert_equal 15, snap[:stats][:decode_tok_s][:n]
+    assert_equal({'stop' => 15}, snap[:finish_counts])
+    assert_equal 12, m.snapshot(limit: 0)[:requests].size
+    assert_equal 12, m.snapshot(limit: -1)[:requests].size
+  end
+
   def test_snapshot_records_are_isolated_from_history
     m = Citron::Metrics.new
     record(m)

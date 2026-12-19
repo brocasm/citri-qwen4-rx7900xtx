@@ -70,11 +70,14 @@ module Citron
       nil
     end
 
-    def snapshot(all_requests: false)
+    def snapshot(all_requests: false, limit: nil)
       @lock.synchronize do
         requests = @history.map(&:dup)
         requests = requests.reverse
-        requests = requests.first(SNAPSHOT_LIMIT) unless all_requests
+        # limit: positive Integer caps returned requests; nil, 0 or negative falls
+        # back to the default (all_requests -> everything, else SNAPSHOT_LIMIT).
+        cap = limit.is_a?(Integer) && limit.positive? ? limit : (all_requests ? nil : SNAPSHOT_LIMIT)
+        requests = requests.first(cap) if cap
         {
           live: @live.dup,
           requests: requests,

@@ -425,6 +425,23 @@ class ServerTest < Minitest::Test
     assert_equal 'idle', snapshot[:live][:state]
   end
 
+  def test_metrics_json_limit_caps_requests_but_keeps_full_stats
+    m = @server.send(:metrics)
+    15.times do |i|
+      m.record(id: "r#{i}", time: 100.0, duration_s: 1.0, finish: i.zero? ? 'error' : 'stop',
+               prompt_tokens: 2, cached_tokens: 0, output_tokens: 1, prompt_ms: 1000.0,
+               decode_ms: 1000.0, decode_tok_s: 1.0,
+               error_message: (i.zero? ? 'RuntimeError: boom' : nil))
+    end
+    _, body = get('/metrics', query: 'limit=5')
+    data = JSON.parse(body)
+    assert_equal 5, data['requests'].size
+    assert_equal 'r14', data['requests'].first['id']
+    assert_equal 15, data['requests_kept']
+    assert_equal 15, data.dig('stats', 'decode_tok_s', 'n')
+    assert_equal({'stop' => 14, 'error' => 1}, data['finish_counts'])
+  end
+
   def test_metrics_json_defaults
     @server.instance_variable_set(:@created, 123)
     status, body = get('/metrics')

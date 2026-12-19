@@ -163,7 +163,8 @@ module Citron
                    res.body = metrics.prometheus
                    return
                  end
-                 result = metrics_json(all_requests: params['all_requests'] == 'true')
+                 result = metrics_json(all_requests: params['all_requests'] == 'true',
+                                       limit: params['limit']&.to_i)
                when '/monitor'
                  return error(res, 405, 'Use GET') unless %w[GET HEAD].include?(method)
                  res['Content-Type'] = 'text/html; charset=utf-8'
@@ -212,8 +213,8 @@ module Citron
     # Tests allocate a Server without initialize, so build Metrics defensively.
     def metrics = (@metrics ||= Metrics.new)
 
-    def metrics_json(all_requests:)
-      snapshot = metrics.snapshot(all_requests: all_requests)
+    def metrics_json(all_requests:, limit: nil)
+      snapshot = metrics.snapshot(all_requests: all_requests, limit: limit)
       # snapshot returns defensive copies (Task 1), so merge is safe
       totals = snapshot[:totals].merge(created: @created)
       {engine: {model: @name, max_context: @capacity, images: !@images.nil?}}
