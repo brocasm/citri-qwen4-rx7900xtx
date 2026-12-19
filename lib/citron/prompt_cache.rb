@@ -274,6 +274,23 @@ module Citron
     def state_bytes = @target.state_bytes + (@drafter&.state_bytes || 0)
     def parked_bytes = @parked.sum(&:bytes)
 
+    # Current host-side footprint: parked sessions plus the live target's KV and
+    # checkpoints. Used by the memory guard to compare against available RAM.
+    def resident_bytes
+      bytes = @parked.sum(&:bytes)
+      if @target
+        bytes += @target.kv_bytes(@target.position) + @checkpoints.size*state_bytes
+      end
+      bytes
+    end
+
+    # Drop every cached payload so the next request starts cold. Called by the
+    # memory guard when the host is under RAM pressure.
+    def drop_all
+      @parked.clear
+      release_graph
+    end
+
     def discard(entry)
       return unless @file_backed
       entry.kv.close
