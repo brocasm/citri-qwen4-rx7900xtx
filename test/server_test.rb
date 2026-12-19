@@ -309,4 +309,59 @@ class ServerTest < Minitest::Test
     assert_equal 'idle', live[:state]
     refute live[:busy]
   end
+
+  def test_rejected_request_is_not_recorded
+    res = Response.new(200)
+    req = Request.new('/v1/chat/completions', 'POST', JSON.generate(messages: []))
+    @server.handle(req, res)
+    assert_equal 400, res.status
+    snapshot = @server.send(:metrics).snapshot
+    assert_equal 0, snapshot[:totals][:requests]
+    assert_empty snapshot[:requests]
+    assert_equal 0, snapshot[:requests_kept]
+  end
+
+  def test_failed_generation_is_recorded_as_error
+    res = Response.new(200)
+    req = Request.new('/v1/completions', 'POST', JSON.generate(prompt: 'Hi'))
+    capture_io do
+      Citron::Vocab.stub(:tokens, [11]) do
+        @cache.stub(:generate, ->(*, **) { raise 'boom' }) do
+          @server.handle(req, res)
+        end
+      end
+    end
+    assert_equal 500, res.status
+    snapshot = @server.send(:metrics).snapshot
+    assert_equal 1, snapshot[:totals][:requests]
+    assert_equal 'error', snapshot[:requests].first[:finish]
+    assert_equal 'idle', snapshot[:live][:state]
+    refute snapshot[:live][:busy]
+  end
+
+  def test_stream_disconnect_is_recorded
+    res = Response.new(200)
+    req = Request.new('/v1/completions', 'POST', JSON.generate(prompt: 'Hi', stream: true))
+    socket = Object.new
+    socket.define_singleton_method(:write) { |_| raise Errno::EPIPE }
+    generate = lambda do |ids, limit, timings:, **, &emit|
+      timings.start_prompt(ids.size, 0)
+      timings.finish_prompt
+      emit.call(0)
+    end
+    capture_io do
+      Citron::Vocab.stub(:tokens, [11]) do
+        Citron::Vocab.stub(:piece, ->(_, _) { 'x' }) do
+          @cache.stub(:generate, generate) do
+            @server.handle(req, res)
+            res.body.call(socket)
+          end
+        end
+      end
+    end
+    snapshot = @server.send(:metrics).snapshot
+    assert_equal 1, snapshot[:totals][:requests]
+    assert_equal 'disconnect', snapshot[:requests].first[:finish]
+    assert_equal 'idle', snapshot[:live][:state]
+  end
 end
