@@ -27,9 +27,18 @@ module Citron
     end
 
     # Called during prefill with Timings#on_progress fields: {total, cache, processed, time_ms}.
+    # Keeps elapsed_s and tok_s live so /monitor can show prefill throughput.
     def progress(processed, total)
       @lock.synchronize do
-        @live = @live.merge(prompt_processed: processed, prompt_total: total)
+        elapsed = if @started_at
+                    Process.clock_gettime(Process::CLOCK_MONOTONIC) - @started_at
+                  else
+                    0.0
+                  end
+        elapsed = elapsed.round(3)
+        tok_s = elapsed > 0 ? (processed / elapsed).round(2) : 0.0
+        @live = @live.merge(prompt_processed: processed, prompt_total: total,
+                            elapsed_s: elapsed, tok_s: tok_s)
       end
       nil
     end
