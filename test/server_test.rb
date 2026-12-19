@@ -286,6 +286,7 @@ class ServerTest < Minitest::Test
     record = snapshot[:requests].first
     assert_equal response['id'], record[:id]
     assert_equal 'stop', record[:finish]
+    assert_nil record[:error_message]
     assert_equal 2, record[:prompt_tokens]
     assert_equal 1, record[:cached_tokens]
     assert_equal 2, record[:output_tokens]
@@ -344,8 +345,57 @@ class ServerTest < Minitest::Test
     snapshot = @server.send(:metrics).snapshot
     assert_equal 1, snapshot[:totals][:requests]
     assert_equal 'error', snapshot[:requests].first[:finish]
+    assert_equal 'RuntimeError: boom', snapshot[:requests].first[:error_message]
     assert_equal 'idle', snapshot[:live][:state]
     refute snapshot[:live][:busy]
+  end
+
+  def test_failed_generation_truncates_error_message
+    res = Response.new(200)
+    req = Request.new('/v1/completions', 'POST', JSON.generate(prompt: 'Hi'))
+    capture_io do
+      Citron::Vocab.stub(:tokens, [11]) do
+        @cache.stub(:generate, ->(*, **) { raise 'x' * 300 }) do
+          @server.handle(req, res)
+        end
+      end
+    end
+    assert_equal 500, res.status
+    message = @server.send(:metrics).snapshot[:requests].first[:error_message]
+    assert_equal 200, message.length
+    assert message.start_with?('RuntimeError: xxx')
+  end
+
+  def test_error_message_never_includes_prompt_or_response_content
+    res = Response.new(200)
+    req = Request.new('/v1/completions', 'POST', JSON.generate(prompt: 'secret prompt', stream: true))
+    socket = StringIO.new
+    prompt_text = 'secret prompt'
+    response_text = 'secret response'
+    generate = lambda do |ids, limit, timings:, **, &emit|
+      timings.start_prompt(ids.size, 0)
+      timings.finish_prompt
+      emit.call(0)
+      # L'exception embarque le prompt ET la réponse générée dans son message
+      # (cas réel : erreur d'encoding/sérialisation citant la chaîne en cause).
+      raise "#{prompt_text} | #{response_text}"
+    end
+    capture_io do
+      Citron::Vocab.stub(:tokens, [11]) do
+        Citron::Vocab.stub(:piece, ->(_, _) { response_text }) do
+          @cache.stub(:generate, generate) do
+            @server.handle(req, res)
+            res.body.call(socket)
+          end
+        end
+      end
+    end
+    message = @server.send(:metrics).snapshot[:requests].first[:error_message]
+    assert_equal 'RuntimeError:  | ', message
+    refute_includes message, 'secret'
+    refute_includes message, prompt_text
+    refute_includes message, response_text
+    assert_includes socket.string, response_text
   end
 
   def test_stream_disconnect_is_recorded
@@ -371,6 +421,7 @@ class ServerTest < Minitest::Test
     snapshot = @server.send(:metrics).snapshot
     assert_equal 1, snapshot[:totals][:requests]
     assert_equal 'disconnect', snapshot[:requests].first[:finish]
+    assert_nil snapshot[:requests].first[:error_message]
     assert_equal 'idle', snapshot[:live][:state]
   end
 

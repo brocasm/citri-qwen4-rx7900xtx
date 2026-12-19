@@ -255,6 +255,7 @@ module Citron
       sampling = Sampling.new(reasoning: effort, draft: @draft, **@sampling_options.merge(options))
       conversation = Chat.new(data['messages'], data.fetch('tools',[]), data.fetch('tool_choice','auto')) if chat
       text = chat ? conversation.prompt(sampling) : data['prompt']
+      prompt_text = text.to_s
       raise ArgumentError, 'expected a nonempty text prompt' unless text.is_a?(String) && !text.empty?
       ids = chat ? Chat.tokens(@vocab, @specials, text) : Vocab.tokens(@vocab, text)
       ids = with_images(ids, conversation.images) if chat
@@ -281,41 +282,71 @@ module Citron
       reuse = data.fetch('cache_prompt',true)
       raise ArgumentError, 'cache_prompt must be boolean' unless [true,false].include?(reuse)
       timings = Timings.new
+      # Shared with stream_response so a client disconnect is recorded distinctly
+      # from a server error.
+      disconnect_flag = {disconnected: false}
+      response_text = +''
       generate = proc do |&emit|
+        usage = stats = nil
+        finish = 'error'
+        error_message = nil
+        collect = ->(field, value) {
+          response_text << value.to_s if value.is_a?(String) && field != :tool_calls
+          emit.call(field, value)
+        }
         @slot.synchronize do
-          started_at = Time.now.to_f
-          started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          metrics.begin_generation(ids.size)
-          timings.on_token = ->(n) { metrics.token(n) }
-          reason, usage = run_completion(timings, ids, limit, seed, sampling, stops, conversation, chat && effort != 'off', reuse, cache_key, &emit)
-          stats = timings.to_h
-          warn format("citron %s: prefill %d tokens (%.2f tok/s), %d cached; decode %d tokens (%.2f tok/s)",
-                      base[:id], stats[:prompt_n], stats[:prompt_per_second], stats[:cache_n],
-                      stats[:predicted_n], stats[:predicted_per_second])
-          metrics.end_generation
-          metrics.record(id: base[:id], time: started_at,
-                         duration_s: (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round(3),
-                         finish: reason,
-                         prompt_tokens: usage[:prompt_tokens],
-                         cached_tokens: usage.dig(:prompt_tokens_details, :cached_tokens),
-                         output_tokens: stats[:predicted_n],
-                         prompt_ms: stats[:prompt_ms],
-                         decode_ms: stats[:predicted_ms],
-                         decode_tok_s: stats[:predicted_per_second].round(1),
-                         drafts_offered: stats.fetch(:drafts_offered, 0),
-                         drafts_accepted: stats.fetch(:drafts_accepted, 0))
-          [reason, usage, stats]
+          begin
+            started_at = Time.now.to_f
+            started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+            metrics.begin_generation(ids.size)
+            timings.on_token = ->(n) { metrics.token(n) }
+            reason, usage = run_completion(timings, ids, limit, seed, sampling, stops, conversation, chat && effort != 'off', reuse, cache_key, &collect)
+            stats = timings.to_h
+            warn format("citron %s: prefill %d tokens (%.2f tok/s), %d cached; decode %d tokens (%.2f tok/s)",
+                        base[:id], stats[:prompt_n], stats[:prompt_per_second], stats[:cache_n],
+                        stats[:predicted_n], stats[:predicted_per_second])
+            finish = reason
+            [reason, usage, stats]
+          rescue Errno::EPIPE, Errno::ECONNRESET, IOError
+            # The client dropped the stream mid-generation.
+            disconnect_flag[:disconnected] = true
+            raise
+          rescue StandardError => e
+            sanitized = e.message.to_s
+            # Retirer les sous-chaînes du prompt et de la réponse générée du message
+            # d'exception avant troncature (le message peut citer la chaîne en cause).
+            sanitized = sanitized.gsub(prompt_text, '').gsub(response_text, '') if prompt_text
+            error_message = "#{e.class}: #{sanitized}"[0, 200]
+            raise
+          ensure
+            # Covers a failure before start_prompt; never masks the original error.
+            stats ||= (timings.to_h rescue nil)
+            metrics.end_generation
+            metrics.record(id: base[:id], time: started_at,
+                           duration_s: (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round(3),
+                           finish: disconnect_flag[:disconnected] ? 'disconnect' : finish,
+                           prompt_tokens: usage ? usage[:prompt_tokens] : ids.size,
+                           cached_tokens: usage ? (usage.dig(:prompt_tokens_details, :cached_tokens) || 0) : (stats ? stats[:cache_n] : 0),
+                           output_tokens: stats ? stats[:predicted_n] : 0,
+                           prompt_ms: stats ? stats[:prompt_ms] : 0.0,
+                           decode_ms: stats ? stats[:predicted_ms] : 0.0,
+                           decode_tok_s: stats ? stats[:predicted_per_second].round(1) : 0.0,
+                           drafts_offered: stats ? stats.fetch(:drafts_offered, 0) : 0,
+                           drafts_accepted: stats ? stats.fetch(:drafts_accepted, 0) : 0,
+                           error_message: disconnect_flag[:disconnected] ? nil : error_message)
+          end
+
         end
       end
       if stream
         stream_response(res, base, chat, stream_options['include_usage'], live_timings && timings, generate,
-                        progress && timings)
+                        progress && timings, disconnect_flag)
       else
         complete_response(res, base, chat, generate)
       end
     end
 
-    def stream_response(res, base, chat, include_usage, live_timings, generate, progress = nil)
+    def stream_response(res, base, chat, include_usage, live_timings, generate, progress = nil, disconnect_flag = nil)
       res['Content-Type'] = 'text/event-stream'
       res['Cache-Control'] = 'no-cache'
       res.chunked = true
@@ -355,6 +386,7 @@ module Citron
         write.call("data: [DONE]\n\n")
       rescue PromptCache::Cancelled
         # The client closed the stream.
+        disconnect_flag&.merge!(disconnected: true)
       end
     end
 
