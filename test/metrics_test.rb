@@ -180,6 +180,8 @@ class MetricsTest < Minitest::Test
     refute m.snapshot[:live][:busy]
     assert_equal 0, m.snapshot[:live][:generated]
     assert_nil m.snapshot[:live][:max_output_tokens]
+    # context of the last request is kept while idle, not dropped to zero
+    assert_equal 7, m.snapshot[:live][:prompt_tokens]
   end
 
   def test_prometheus_text

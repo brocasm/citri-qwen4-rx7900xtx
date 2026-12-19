@@ -61,7 +61,10 @@ module Citron
     def end_generation
       @lock.synchronize do
         @started_at = nil
-        @live = {state: 'idle', busy: false, elapsed_s: 0.0, prompt_tokens: 0,
+        # Keep the last prompt size so /monitor shows the context of the previous
+        # request while idle instead of dropping to zero.
+        @last_prompt_tokens = @live[:prompt_tokens].to_i
+        @live = {state: 'idle', busy: false, elapsed_s: 0.0, prompt_tokens: @last_prompt_tokens,
                  prompt_processed: 0, prompt_total: 0, max_output_tokens: nil,
                  generated: 0, tok_s: 0.0}
       end
