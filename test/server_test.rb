@@ -539,12 +539,17 @@ class ServerTest < Minitest::Test
     assert_equal 200, status
     assert_equal 'text/html; charset=utf-8', res['Content-Type']
     assert_includes body, '<title>Citron Monitor</title>'
-    %w[model state requests-kept last-wall decode-speed requests theme].each do |id|
+    %w[model state requests-kept last-wall decode-mean decode-median decode-p95 prompt-mean
+       log-filter log-counts logs-list requests theme].each do |id|
       assert_includes body, %(id="#{id}")
     end
     assert_includes body, '/metrics?all_requests=true'
+    assert_includes body, 'slice(0, 100)'
+    assert_includes body, 'error_message'
+    assert_includes body, 'No log entries.'
     assert_includes body, 'setInterval(poll, 2000)'
     assert_includes body, 'localStorage'
+    refute_includes body, 'innerHTML'
   end
 
   def test_monitor_rejects_post
