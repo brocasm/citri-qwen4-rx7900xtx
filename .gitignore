@@ -2,3 +2,9 @@
 __pycache__/
 docs/superpowers/
 .worktrees/
+# impeccable skill (dev tooling, not part of the project)
+.claude/
+.dsh/
+.hermes/
+.opencode/
+.pi/
