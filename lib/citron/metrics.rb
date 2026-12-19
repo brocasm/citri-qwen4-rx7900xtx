@@ -51,6 +51,11 @@ module Citron
     def record(id:, time:, duration_s:, finish:, prompt_tokens:, cached_tokens:,
                output_tokens:, prompt_ms:, decode_ms:, decode_tok_s:,
                drafts_offered: 0, drafts_accepted: 0, error_message: nil)
+      prefill_tok_s = if prompt_ms.to_f.positive?
+                        ((prompt_tokens - cached_tokens) / (prompt_ms / 1000.0)).round(2)
+                      else
+                        0.0
+                      end
       @lock.synchronize do
         @totals[:requests] += 1
         @totals[:prompt_tokens] += prompt_tokens
@@ -63,7 +68,8 @@ module Citron
         @history << {id: id, time: time, duration_s: duration_s, finish: finish,
                      prompt_tokens: prompt_tokens, cached_tokens: cached_tokens,
                      output_tokens: output_tokens, prompt_ms: prompt_ms, decode_ms: decode_ms,
-                     decode_tok_s: decode_tok_s, drafts_offered: drafts_offered,
+                     decode_tok_s: decode_tok_s, prefill_tok_s: prefill_tok_s,
+                     drafts_offered: drafts_offered,
                      drafts_accepted: drafts_accepted, error_message: error_message}
         @history.shift while @history.size > HISTORY_LIMIT
       end
@@ -116,12 +122,7 @@ module Citron
 
     def compute_stats
       decode = @history.filter_map { |r| v = r[:decode_tok_s].to_f; v if v > 0 }
-      prompt = @history.filter_map do |r|
-        ms = r[:prompt_ms].to_f
-        next unless ms > 0
-        v = (r[:prompt_tokens] - r[:cached_tokens]) / (ms / 1000.0)
-        v if v > 0
-      end
+      prompt = @history.filter_map { |r| v = r[:prefill_tok_s].to_f; v if v > 0 }
       {decode_tok_s: aggregate(decode), prompt_tok_s: aggregate(prompt)}
     end
 

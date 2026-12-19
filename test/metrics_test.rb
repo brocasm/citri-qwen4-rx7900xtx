@@ -19,7 +19,7 @@ class MetricsTest < Minitest::Test
                  snapshot[:totals])
     assert_equal 1, snapshot[:requests_kept]
     expected_keys = %i[id time duration_s finish prompt_tokens cached_tokens output_tokens
-                       prompt_ms decode_ms decode_tok_s drafts_offered drafts_accepted error_message].sort
+                       prompt_ms decode_ms decode_tok_s prefill_tok_s drafts_offered drafts_accepted error_message].sort
     assert_equal expected_keys, snapshot[:requests].first.keys.sort
     assert_equal 'stop', snapshot[:requests].first[:finish]
   end
@@ -40,6 +40,23 @@ class MetricsTest < Minitest::Test
     assert_equal 2, snapshot[:totals][:drafts_accepted]
     assert_equal 3, snapshot[:requests].first[:drafts_offered]
     assert_equal 2, snapshot[:requests].first[:drafts_accepted]
+  end
+
+  def test_record_stores_prefill_tok_s_per_request
+    m = Citron::Metrics.new
+    record(m, prompt_tokens: 10, cached_tokens: 4, prompt_ms: 1000.0, decode_tok_s: 0.0)
+    # prefill_tok_s = (10 - 4) / (1000 / 1000) = 6.0
+    assert_equal 6.0, m.snapshot[:requests].first[:prefill_tok_s]
+  end
+
+  def test_snapshot_stats_use_stored_prefill_tok_s
+    m = Citron::Metrics.new
+    record(m, prompt_tokens: 10, cached_tokens: 4, prompt_ms: 1000.0, decode_tok_s: 0.0)
+    record(m, prompt_tokens: 8, cached_tokens: 2, prompt_ms: 500.0, decode_tok_s: 0.0)
+    # (10-4)/1.0 = 6.0 ; (8-2)/0.5 = 12.0 ; mean 9.0
+    stats = m.snapshot[:stats]
+    assert_equal({mean: 9.0, median: 9.0, p95: 11.7, min: 6.0, max: 12.0, n: 2},
+                 stats[:prompt_tok_s])
   end
 
   def test_snapshot_limits_and_order
