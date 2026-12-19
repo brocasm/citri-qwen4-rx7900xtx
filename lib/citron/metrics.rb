@@ -50,7 +50,7 @@ module Citron
 
     def record(id:, time:, duration_s:, finish:, prompt_tokens:, cached_tokens:,
                output_tokens:, prompt_ms:, decode_ms:, decode_tok_s:,
-               drafts_offered: 0, drafts_accepted: 0)
+               drafts_offered: 0, drafts_accepted: 0, error_message: nil)
       @lock.synchronize do
         @totals[:requests] += 1
         @totals[:prompt_tokens] += prompt_tokens
@@ -64,7 +64,7 @@ module Citron
                      prompt_tokens: prompt_tokens, cached_tokens: cached_tokens,
                      output_tokens: output_tokens, prompt_ms: prompt_ms, decode_ms: decode_ms,
                      decode_tok_s: decode_tok_s, drafts_offered: drafts_offered,
-                     drafts_accepted: drafts_accepted}
+                     drafts_accepted: drafts_accepted, error_message: error_message}
         @history.shift while @history.size > HISTORY_LIMIT
       end
       nil
