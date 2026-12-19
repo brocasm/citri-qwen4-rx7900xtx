@@ -51,6 +51,61 @@ class ServerTest < Minitest::Test
     [res.status,res.body]
   end
 
+  def test_memory_guard_refuses_when_available_below_floor
+    @cache.define_singleton_method(:resident_bytes) { 0 }
+    dropped = false
+    @cache.define_singleton_method(:drop_all) { dropped = true }
+    Citron::Server.stub(:memory_floor_mib, 2048) do
+      Citron::Server.stub(:available_memory_bytes, 1024 * 1024**2) do
+        status, body = request({messages: [{role: 'user', content: 'Hi'}]})
+        assert_equal 503, status
+        err = JSON.parse(body)['error']
+        assert_equal 'memory_guard', err['code']
+        assert_match(/memory too low/i, err['message'])
+        assert dropped
+      end
+    end
+  end
+
+  def test_memory_guard_refuses_when_cache_exceeds_headroom
+    @cache.define_singleton_method(:resident_bytes) { 3000 * 1024**2 }
+    dropped = false
+    @cache.define_singleton_method(:drop_all) { dropped = true }
+    Citron::Server.stub(:memory_floor_mib, 2048) do
+      Citron::Server.stub(:available_memory_bytes, 4096 * 1024**2) do
+        status, body = request({messages: [{role: 'user', content: 'Hi'}]})
+        assert_equal 503, status
+        err = JSON.parse(body)['error']
+        assert_equal 'memory_guard', err['code']
+        assert_match(/headroom/i, err['message'])
+        assert dropped
+      end
+    end
+  end
+
+  def test_memory_guard_allows_when_enough_memory
+    @cache.define_singleton_method(:resident_bytes) { 100 * 1024**2 }
+    @cache.define_singleton_method(:drop_all) { flunk 'should not drop cache' }
+    Citron::Server.stub(:memory_floor_mib, 2048) do
+      Citron::Server.stub(:available_memory_bytes, 8192 * 1024**2) do
+        status, body = request({messages: [{role: 'user', content: 'Hi'}]}, pieces: ['hello'])
+        assert_equal 200, status
+        assert_equal 'hello', JSON.parse(body).dig('choices', 0, 'message', 'content')
+      end
+    end
+  end
+
+  def test_memory_guard_disabled_when_floor_zero
+    @cache.define_singleton_method(:resident_bytes) { 99999 * 1024**2 }
+    @cache.define_singleton_method(:drop_all) { flunk 'should not drop cache' }
+    Citron::Server.stub(:memory_floor_mib, 0) do
+      Citron::Server.stub(:available_memory_bytes, 1 * 1024**2) do
+        status, _body = request({messages: [{role: 'user', content: 'Hi'}]}, pieces: ['ok'])
+        assert_equal 200, status
+      end
+    end
+  end
+
   def test_request_overrides_server_defaults_for_one_turn
     @server.instance_variable_set(:@reasoning, 'low')
     @server.instance_variable_set(:@sampling_options, {temperature: 0.6, min_p: 0.1})
