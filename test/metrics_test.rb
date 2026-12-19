@@ -164,12 +164,17 @@ class MetricsTest < Minitest::Test
     assert_equal 7, live[:prompt_total]
     assert_kind_of Float, live[:elapsed_s]
     assert live[:tok_s] >= 0.0
-    m.token(1)
+    m.token(1, 'thinking')
     live = m.snapshot[:live]
     assert_equal 'generating', live[:state]
     assert_equal 1, live[:generated]
+    assert_equal 'thinking', live[:phase]
     assert_kind_of Float, live[:tok_s]
     assert_kind_of Float, live[:elapsed_s]
+    m.token(2, 'writing')
+    assert_equal 'writing', m.snapshot[:live][:phase]
+    m.token(3, 'tool_call')
+    assert_equal 'tool_call', m.snapshot[:live][:phase]
     m.end_generation
     assert_equal 'idle', m.snapshot[:live][:state]
     refute m.snapshot[:live][:busy]

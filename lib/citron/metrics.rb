@@ -43,7 +43,7 @@ module Citron
       nil
     end
 
-    def token(predicted_n)
+    def token(predicted_n, phase = nil)
       @lock.synchronize do
         elapsed = if @started_at
                     Process.clock_gettime(Process::CLOCK_MONOTONIC) - @started_at
@@ -53,7 +53,7 @@ module Citron
         elapsed = elapsed.round(3)
         tok_s = elapsed > 0 ? (predicted_n / elapsed).round(2) : 0.0
         @live = @live.merge(state: 'generating', generated: predicted_n,
-                            elapsed_s: elapsed, tok_s: tok_s)
+                            elapsed_s: elapsed, tok_s: tok_s, phase: phase)
       end
       nil
     end
