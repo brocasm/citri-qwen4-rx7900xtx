@@ -265,7 +265,7 @@ class ServerTest < Minitest::Test
   def test_timings_reports_each_token_to_on_token
     timings = Citron::Server::Timings.new
     seen = []
-    timings.on_token = ->(n) { seen << n }
+    timings.on_token = ->(n, phase = nil) { seen << n }
     timings.start_prompt(2, 0)
     timings.finish_prompt
     timings.record_token

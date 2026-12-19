@@ -357,6 +357,7 @@ module Citron
         write = lambda do |data|
           socket.write(data)
         rescue Errno::EPIPE, Errno::ECONNRESET, IOError
+          disconnect_flag&.merge!(disconnected: true)
           raise PromptCache::Cancelled
         end
         send_event = ->(obj) { write.call("data: #{JSON.generate(obj)}\n\n") }
@@ -391,7 +392,6 @@ module Citron
         write.call("data: [DONE]\n\n")
       rescue PromptCache::Cancelled
         # The client closed the stream.
-        disconnect_flag&.merge!(disconnected: true)
       end
     end
 
