@@ -40,10 +40,10 @@ module Citron
                            time_ms: (clock - @start).round)
       end
 
-      def record_token
+      def record_token(phase = nil)
         @predicted_n += 1
         @last_token = clock
-        @on_token&.call(@predicted_n)
+        @on_token&.call(@predicted_n, phase)
       end
 
       def to_h
@@ -300,7 +300,7 @@ module Citron
             started_at = Time.now.to_f
             started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
             metrics.begin_generation(ids.size, limit)
-            timings.on_token = ->(n) { metrics.token(n) }
+            timings.on_token = ->(n, phase) { metrics.token(n, phase) }
             timings.on_progress = ->(fields) { metrics.progress(fields[:processed], fields[:total]) }
             reason, usage = run_completion(timings, ids, limit, seed, sampling, stops, conversation, chat && effort != 'off', reuse, cache_key, &collect)
             stats = timings.to_h
@@ -426,7 +426,8 @@ module Citron
       calls = 0
       reason = catch(:stop) do
         @cache.generate(ids, limit, sampling: sampling, seed: seed, reuse: reuse, key: cache_key, timings: timings) do |id|
-          timings.record_token
+          phase = call_bytes ? 'tool_call' : (thinking ? 'thinking' : 'writing')
+          timings.record_token(phase)
           if call_bytes && id == @tool_end
             body = call_bytes.force_encoding('UTF-8').scrub
             if (call = conversation.parse_call(body))
