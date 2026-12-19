@@ -9,6 +9,28 @@ require_relative 'prompt_cache'
 
 module Citron
   class Server
+    # Refuse a new request when available RAM would not leave this much headroom
+    # after accounting for the resident cache. 0 disables the guard.
+    DEFAULT_MEMORY_FLOOR_MIB = 2048
+
+    def self.memory_floor_mib
+      return DEFAULT_MEMORY_FLOOR_MIB unless (env = ENV['CITRON_MEMORY_FLOOR_MIB'])
+      Integer(env, 10)
+    rescue ArgumentError
+      DEFAULT_MEMORY_FLOOR_MIB
+    end
+
+    # Parse /proc/meminfo for MemAvailable (kB). Returns bytes, or nil on hosts
+    # without /proc (macOS). Nil means "unknown": the guard stays permissive.
+    def self.available_memory_bytes
+      File.foreach('/proc/meminfo') do |line|
+        return $1.to_i*1024 if line =~ /^MemAvailable:\s+(\d+)\s+kB/
+      end
+      nil
+    rescue Errno::ENOENT, Errno::EACCES
+      nil
+    end
+
     class Timings
       attr_reader :predicted_n
       # Called with llama.cpp's prompt_progress fields during prefill.
@@ -274,6 +296,12 @@ module Citron
       stops = [stops] if stops.is_a?(String)
       raise ArgumentError, 'stop expects up to four nonempty strings' unless stops.is_a?(Array) && stops.size <= 4 && stops.all? { |s| s.is_a?(String) && !s.empty? }
       stream_options = data.fetch('stream_options', {})
+      return unless memory_guard(res, ids)
+      available = self.class.available_memory_bytes
+      resident = @cache && @cache.respond_to?(:resident_bytes) ? @cache.resident_bytes : 0
+      if available
+        warn "citron: request prompt=#{ids.size} limit=#{limit} cache=#{resident/1024**2}MiB available=#{available/1024**2}MiB floor=#{memory_floor}MiB"
+      end
       raise ArgumentError, 'expected an object for stream_options' unless stream_options.is_a?(Hash)
 
       base = {id: "#{chat ? 'chatcmpl' : 'cmpl'}-#{SecureRandom.hex(12)}", model: @name, created: Time.now.to_i,
@@ -355,6 +383,7 @@ module Citron
         write = lambda do |data|
           socket.write(data)
         rescue Errno::EPIPE, Errno::ECONNRESET, IOError
+          disconnect_flag&.merge!(disconnected: true)
           raise PromptCache::Cancelled
         end
         send_event = ->(obj) { write.call("data: #{JSON.generate(obj)}\n\n") }
@@ -387,7 +416,6 @@ module Citron
         write.call("data: [DONE]\n\n")
       rescue PromptCache::Cancelled
         # The client closed the stream.
-        disconnect_flag&.merge!(disconnected: true)
       end
     end
 
@@ -460,5 +488,27 @@ module Citron
       [reason, {prompt_tokens: ids.size, prompt_tokens_details: {cached_tokens: @cache.cached_tokens},
                 completion_tokens: timings.predicted_n, total_tokens: ids.size + timings.predicted_n}]
     end
+
+    # Refuse a new request when free RAM is below the configured floor, or when
+    # the resident cache leaves too little headroom for the incoming prompt.
+    def memory_guard(res, ids)
+      return true unless memory_floor.positive?
+      available = self.class.available_memory_bytes
+      return true unless available
+      headroom = available - memory_floor*1024**2
+      if available < memory_floor*1024**2 || (@cache && @cache.respond_to?(:resident_bytes) && @cache.resident_bytes > headroom)
+        resident = @cache ? @cache.resident_bytes/1024**2 : 0
+        reason = available < memory_floor*1024**2 ?
+          "#{available/1024**2} MiB available < #{memory_floor} MiB floor" :
+          "cache #{resident} MiB exceeds headroom #{headroom/1024**2} MiB"
+        warn "citron: memory guard: #{reason}; dropping cache"
+        @slot.synchronize { @cache.drop_all }
+        error(res, 503, "Server memory too low (#{reason})", 'memory_guard')
+        return false
+      end
+      true
+    end
+
+    def memory_floor = self.class.memory_floor_mib
   end
 end
