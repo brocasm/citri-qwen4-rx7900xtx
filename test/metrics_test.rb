@@ -19,7 +19,7 @@ class MetricsTest < Minitest::Test
                  snapshot[:totals])
     assert_equal 1, snapshot[:requests_kept]
     expected_keys = %i[id time duration_s finish prompt_tokens cached_tokens output_tokens
-                       prompt_ms decode_ms decode_tok_s prefill_tok_s drafts_offered drafts_accepted error_message].sort
+                       prompt_ms decode_ms decode_tok_s prefill_tok_s cache_key drafts_offered drafts_accepted error_message].sort
     assert_equal expected_keys, snapshot[:requests].first.keys.sort
     assert_equal 'stop', snapshot[:requests].first[:finish]
   end
