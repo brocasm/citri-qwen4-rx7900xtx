@@ -30,9 +30,9 @@ class ServerTest < Minitest::Test
     @server.instance_variable_set(:@cache, @cache)
   end
 
-  def request(data, path = '/v1/chat/completions', pieces: [])
+  def request(data, path = '/v1/chat/completions', pieces: [], headers: {})
     res = Response.new(200)
-    req = Request.new(path, 'POST', JSON.generate(data))
+    req = Request.new(path, 'POST', JSON.generate(data), headers)
     Citron::Vocab.stub(:tokens,[11,12]) do
       Citron::Vocab.stub(:piece, ->(_,i) { pieces.fetch(i) }) do
         generate = lambda do |ids, limit, timings:, sampling:, seed:, **, &emit|
@@ -295,6 +295,19 @@ class ServerTest < Minitest::Test
     assert_equal 'idle', snapshot[:live][:state]
   end
 
+  def test_completion_records_conversation_id_and_cache_key
+    request({messages: [{role: 'user', content: 'Hello'}], prompt_cache_key: 'key'},
+            headers: {'x-conversation-id' => 'conv-1'}, pieces: %w[a])
+    record = @server.send(:metrics).snapshot[:requests].first
+    assert_equal 'conv-1', record[:conversation_id]
+    assert_equal 'key', record[:cache_key]
+    request({messages: [{role: 'user', content: 'Hello'}]},
+            headers: {'x-conversation-id' => 'conv-2'}, pieces: %w[a])
+    record = @server.send(:metrics).snapshot[:requests].first
+    assert_equal 'conv-2', record[:conversation_id]
+    assert_equal 'conv-2', record[:cache_key]
+  end
+
   def test_metrics_live_tracks_tokens_during_generation
     seen = []
     res = Response.new(200)
@@ -479,6 +492,7 @@ class ServerTest < Minitest::Test
     assert_equal 'r0', all['requests'].last['id']
     assert_equal({'stop' => 13}, all['finish_counts'])
     assert_equal 13, all.dig('stats', 'decode_tok_s', 'n')
+    assert_equal 13, all.dig('stats', 'wall_s', 'n')
   end
 
   def test_metrics_does_not_take_the_generation_slot
@@ -539,7 +553,7 @@ class ServerTest < Minitest::Test
     assert_equal 200, status
     assert_equal 'text/html; charset=utf-8', res['Content-Type']
     assert_includes body, '<title>Citron Monitor</title>'
-    %w[model state requests-kept last-wall decode-mean decode-p95 prompt-mean
+    %w[model state requests-kept wall cold decode-mean decode-p95 prompt
        log-filter log-counts logs-list requests theme juice leaf drops-group phase
        cum-total cum-prefilled cum-cached cum-decoded cum-usage updated].each do |id|
       assert_includes body, %(id="#{id}")
@@ -551,6 +565,8 @@ class ServerTest < Minitest::Test
     assert_includes body, 'setInterval(poll, 2000)'
     assert_includes body, 'localStorage'
     assert_includes body, 'prefix diverged'
+    assert_includes body, 'conversation_id'
+    assert_includes body, 'wall s'
     assert_includes body, 'citron-juice-clip'
     assert_includes body, 'prefers-reduced-motion'
     refute_includes body, 'innerHTML'

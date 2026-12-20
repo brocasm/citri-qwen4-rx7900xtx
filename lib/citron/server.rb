@@ -333,7 +333,7 @@ module Citron
                            prompt_ms: stats ? stats[:prompt_ms] : 0.0,
                            decode_ms: stats ? stats[:predicted_ms] : 0.0,
                            decode_tok_s: stats ? stats[:predicted_per_second].round(1) : 0.0,
-                           cache_key: cache_key,
+                           cache_key: cache_key, conversation_id: conversation_id,
                            drafts_offered: stats ? stats.fetch(:drafts_offered, 0) : 0,
                            drafts_accepted: stats ? stats.fetch(:drafts_accepted, 0) : 0,
                            error_message: disconnect_flag[:disconnected] ? nil : error_message)
