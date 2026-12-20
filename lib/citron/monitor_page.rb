@@ -46,6 +46,7 @@ module Citron
           .card .label { color: var(--muted); font-size: 12px; }
           .card .value { font-weight: 600; margin-top: 2px; overflow: hidden;
                          text-overflow: ellipsis; white-space: nowrap; }
+          .card .value.wrap { white-space: normal; }
           .wip-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
           .wip-head h2 { margin: 0; }
           .wip-head label { display: flex; align-items: center; gap: 6px;
@@ -115,11 +116,11 @@ module Citron
           <section class="grid cards" id="cards">
             <div class="card"><div class="label">Model</div><div class="value" id="model">&mdash;</div></div>
             <div class="card"><div class="label">Requests kept</div><div class="value" id="requests-kept">&mdash;</div></div>
-            <div class="card"><div class="label">Wall time</div><div class="value" id="wall">&mdash;</div></div>
+            <div class="card"><div class="label">Wall time</div><div class="value wrap" id="wall">&mdash;</div></div>
             <div class="card"><div class="label">Cold cache</div><div class="value" id="cold">&mdash;</div></div>
             <div class="card"><div class="label">Decode mean</div><div class="value" id="decode-mean">&mdash;</div></div>
             <div class="card"><div class="label">Decode p95</div><div class="value" id="decode-p95">&mdash;</div></div>
-            <div class="card"><div class="label">Prompt tok/s</div><div class="value" id="prompt">&mdash;</div></div>
+            <div class="card"><div class="label">Prompt tok/s</div><div class="value wrap" id="prompt">&mdash;</div></div>
           </section>
           <section class="grid pair" id="panels" hidden>
             <div class="card">
