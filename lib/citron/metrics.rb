@@ -73,7 +73,7 @@ module Citron
 
     def record(id:, time:, duration_s:, finish:, prompt_tokens:, cached_tokens:,
                output_tokens:, prompt_ms:, decode_ms:, decode_tok_s:,
-               cache_key: nil,
+               cache_key: nil, conversation_id: nil,
                drafts_offered: 0, drafts_accepted: 0, error_message: nil)
       prefill_tok_s = if prompt_ms.to_f.positive?
                         ((prompt_tokens - cached_tokens) / (prompt_ms / 1000.0)).round(2)
@@ -93,7 +93,7 @@ module Citron
                      prompt_tokens: prompt_tokens, cached_tokens: cached_tokens,
                      output_tokens: output_tokens, prompt_ms: prompt_ms, decode_ms: decode_ms,
                      decode_tok_s: decode_tok_s, prefill_tok_s: prefill_tok_s,
-                     cache_key: cache_key,
+                     cache_key: cache_key, conversation_id: conversation_id,
                      drafts_offered: drafts_offered,
                      drafts_accepted: drafts_accepted, error_message: error_message}
         @history.shift while @history.size > HISTORY_LIMIT
@@ -148,7 +148,8 @@ module Citron
     def compute_stats
       decode = @history.filter_map { |r| v = r[:decode_tok_s].to_f; v if v > 0 }
       prompt = @history.filter_map { |r| v = r[:prefill_tok_s].to_f; v if v > 0 }
-      {decode_tok_s: aggregate(decode), prompt_tok_s: aggregate(prompt)}
+      wall = @history.filter_map { |r| v = r[:duration_s].to_f; v if v > 0 }
+      {decode_tok_s: aggregate(decode), prompt_tok_s: aggregate(prompt), wall_s: aggregate(wall)}
     end
 
     def compute_finish_counts

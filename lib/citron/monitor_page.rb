@@ -115,10 +115,11 @@ module Citron
           <section class="grid cards" id="cards">
             <div class="card"><div class="label">Model</div><div class="value" id="model">&mdash;</div></div>
             <div class="card"><div class="label">Requests kept</div><div class="value" id="requests-kept">&mdash;</div></div>
-            <div class="card"><div class="label">Last wall time</div><div class="value" id="last-wall">&mdash;</div></div>
+            <div class="card"><div class="label">Wall time</div><div class="value" id="wall">&mdash;</div></div>
+            <div class="card"><div class="label">Cold cache</div><div class="value" id="cold">&mdash;</div></div>
             <div class="card"><div class="label">Decode mean</div><div class="value" id="decode-mean">&mdash;</div></div>
             <div class="card"><div class="label">Decode p95</div><div class="value" id="decode-p95">&mdash;</div></div>
-            <div class="card"><div class="label">Prompt mean</div><div class="value" id="prompt-mean">&mdash;</div></div>
+            <div class="card"><div class="label">Prompt tok/s</div><div class="value" id="prompt">&mdash;</div></div>
           </section>
           <section class="grid pair" id="panels" hidden>
             <div class="card">
@@ -200,7 +201,7 @@ module Citron
           </section>
           <section class="card" style="padding: 0; overflow-x: auto;">
             <table>
-              <thead><tr><th>id</th><th>time</th><th>finish</th><th class="right">prompt</th><th class="right">cached</th><th class="right">output</th><th class="right">prefill tok/s</th><th class="right">tok/s</th></tr></thead>
+              <thead><tr><th>id</th><th>conv</th><th>key</th><th>time</th><th>finish</th><th class="right">prompt</th><th class="right">cached</th><th class="right">output</th><th class="right">prefill tok/s</th><th class="right">tok/s</th><th class="right">wall s</th></tr></thead>
               <tbody id="requests"></tbody>
             </table>
           </section>
@@ -253,6 +254,8 @@ module Citron
         };
         const timeLabel = (epoch) => epoch ? new Date(epoch * 1000).toLocaleTimeString() : '\u2014';
         const agg = (a, key) => (a && a.n > 0) ? fmt(a[key]) : '\u2014';
+        const trunc = (s, n = 16) => (s === null || s === undefined || s === '') ? '\u2014'
+          : (s.length > n ? s.slice(0, n) + '\u2026' : s);
 
         // requests are newest-first; the previous request with the same cache_key is the next one in the list.
         // A cached=0 with a warm same-key predecessor means the prompt prefix diverged; otherwise it is a new session/key.
@@ -378,18 +381,26 @@ module Citron
           requests.forEach((r) => {
             const row = document.createElement('tr');
             const cells = [];
-            for (let i = 0; i < 8; i += 1) {
+            for (let i = 0; i < 11; i += 1) {
               const td = document.createElement('td');
-              if (i >= 3) td.className = 'right';
+              if (i >= 5) td.className = 'right';
               cells.push(td);
             }
             const code = document.createElement('code');
             code.title = r.id;
             code.textContent = (r.id || '').replace(/^chatcmpl-/, '').slice(0, 12);
             cells[0].append(code);
-            cells[1].textContent = timeLabel(r.time);
-            badge(cells[2], finishVariant(r.finish), r.finish);
-            cells[3].textContent = r.prompt_tokens;
+            const conv = document.createElement('code');
+            conv.title = r.conversation_id || '';
+            conv.textContent = trunc(r.conversation_id);
+            cells[1].append(conv);
+            const key = document.createElement('code');
+            key.title = r.cache_key || '';
+            key.textContent = trunc(r.cache_key);
+            cells[2].append(key);
+            cells[3].textContent = timeLabel(r.time);
+            badge(cells[4], finishVariant(r.finish), r.finish);
+            cells[5].textContent = r.prompt_tokens;
             if (r.cached_tokens === 0) {
               const zero = document.createElement('span');
               zero.className = 'fg-danger';
@@ -398,15 +409,16 @@ module Citron
               const cause = document.createElement('span');
               cause.className = 'cause';
               cause.textContent = coldCause(r, requests);
-              cells[4].append(zero, cause);
+              cells[6].append(zero, cause);
             } else {
-              cells[4].textContent = r.cached_tokens;
+              cells[6].textContent = r.cached_tokens;
             }
-            cells[5].textContent = r.output_tokens;
-            cells[6].textContent = fmt(r.prefill_tok_s, 1);
-            cells[6].className = 'right fg-info';
-            cells[7].textContent = fmt(r.decode_tok_s, 1);
-            cells[7].className = 'right fg-success';
+            cells[7].textContent = r.output_tokens;
+            cells[8].textContent = fmt(r.prefill_tok_s, 1);
+            cells[8].className = 'right fg-info';
+            cells[9].textContent = fmt(r.decode_tok_s, 1);
+            cells[9].className = 'right fg-success';
+            cells[10].textContent = fmt(r.duration_s, 2);
             row.append(...cells);
             tbody.append(row);
           });
@@ -424,12 +436,16 @@ module Citron
             state.textContent = data.live ? data.live.state : 'unknown';
             badge(state, data.live && data.live.busy ? 'warning' : 'success', data.live ? data.live.state : 'unknown');
             $('requests-kept').textContent = data.requests_kept ?? '\u2014';
-            const newest = (data.requests || [])[0];
-            $('last-wall').textContent = newest ? fmt(newest.duration_s, 2) + ' s' : '\u2014';
+            const requests = data.requests || [];
+            const newest = requests[0];
             const stats = data.stats || {};
+            $('wall').textContent = 'mean ' + agg(stats.wall_s, 'mean') + ' s \u00b7 last ' +
+              (newest ? fmt(newest.duration_s, 2) : '\u2014') + ' s';
+            $('cold').textContent = String(requests.filter((r) => !r.cached_tokens).length);
             $('decode-mean').textContent = agg(stats.decode_tok_s, 'mean') + ' tok/s';
             $('decode-p95').textContent = agg(stats.decode_tok_s, 'p95') + ' tok/s';
-            $('prompt-mean').textContent = agg(stats.prompt_tok_s, 'mean') + ' tok/s';
+            $('prompt').textContent = 'mean ' + agg(stats.prompt_tok_s, 'mean') + ' \u00b7 last ' +
+              (newest ? fmt(newest.prefill_tok_s, 1) : '\u2014');
             renderProgress(data);
             renderTotals(data);
             renderLogs(data);

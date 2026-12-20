@@ -19,7 +19,7 @@ class MetricsTest < Minitest::Test
                  snapshot[:totals])
     assert_equal 1, snapshot[:requests_kept]
     expected_keys = %i[id time duration_s finish prompt_tokens cached_tokens output_tokens
-                       prompt_ms decode_ms decode_tok_s prefill_tok_s cache_key drafts_offered drafts_accepted error_message].sort
+                       prompt_ms decode_ms decode_tok_s prefill_tok_s cache_key conversation_id drafts_offered drafts_accepted error_message].sort
     assert_equal expected_keys, snapshot[:requests].first.keys.sort
     assert_equal 'stop', snapshot[:requests].first[:finish]
   end
@@ -100,7 +100,7 @@ class MetricsTest < Minitest::Test
   def test_snapshot_stats_default_to_zero_when_history_is_empty
     snapshot = Citron::Metrics.new.snapshot
     empty = {mean: 0.0, median: 0.0, p95: 0.0, min: 0.0, max: 0.0, n: 0}
-    assert_equal({decode_tok_s: empty, prompt_tok_s: empty}, snapshot[:stats])
+    assert_equal({decode_tok_s: empty, prompt_tok_s: empty, wall_s: empty}, snapshot[:stats])
     assert_equal({}, snapshot[:finish_counts])
   end
 
