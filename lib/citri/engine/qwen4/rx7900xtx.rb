@@ -135,7 +135,9 @@ class Citri::Engine::Qwen4::RX7900XTX
     reason = catch(:stop) do
       @cache.generate(ids, limit, sampling: prepared.sampling, seed: request.seed, reuse: request.reuse, key: request.cache_key,
                       timings: timings) do |id|
-        timings.record_token
+        # Phase for /monitor: tool bodies stream into call_bytes -> 'tool_call';
+        # reasoning content -> 'thinking'; anything else -> 'writing'.
+        timings.record_token(call_bytes ? 'tool_call' : thinking ? 'thinking' : 'writing')
         if call_bytes && id == @tool_end
           body = call_bytes.force_encoding('UTF-8').scrub
           if (call = conversation.parse_call(body))
